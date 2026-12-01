@@ -25,7 +25,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from PIL import Image, UnidentifiedImageError
 
 from .checklists import AREAS, AUDIT_TYPES, SENSOS, SCORING
-from .models import Base, SessionLocal, User, Team, Audit, Answer, Action, engine, utcnow
+from .models import Base, SessionLocal, User, Team, Audit, Answer, Action, Registration, engine, utcnow
 from .ranking import rankings, month_range
 from .sheets import is_configured, sync_records, sync_ranking
 
@@ -192,7 +192,15 @@ def google_login_callback(request: Request, db: Session = Depends(get_db)):
     user = db.query(User).filter_by(email=email, active=True).first()
     if user is None:
         if email not in admin_emails:
-            raise HTTPException(403, 'Conta não cadastrada. Solicite acesso à coordenação do 5S.')
+            if db.query(User).filter_by(email=email).first():
+                raise HTTPException(403, 'Conta desativada. Solicite acesso à coordenação do 5S.')
+            if not email.endswith('@shopee.com'):
+                raise HTTPException(403, 'Cadastro disponível apenas para contas corporativas Shopee.')
+            request.session.clear()
+            request.session['registration_email'] = email
+            request.session['registration_name'] = clean_string(claims.get('name'), 140)
+            request.session['csrf'] = secrets.token_urlsafe(32)
+            return RedirectResponse('/?cadastro=1', status_code=302)
         user = User(name=clean_string(claims.get('name') or 'Coordenação 5S', 140),
                     email=email, password_hash='google_oauth_only', role='admin', macro_area=None)
         db.add(user)
@@ -233,6 +241,98 @@ def me(request:Request,user:User=Depends(current_user)):
 @app.post('/api/logout')
 def logout(request:Request,user:User=Depends(current_user)):
     request.session.clear();return {'ok':True}
+
+def registration_identity(request: Request):
+    email = request.session.get('registration_email')
+    if not email or not email.endswith('@shopee.com'):
+        raise HTTPException(403, 'Entre com sua conta Google corporativa.')
+    return email
+
+def registration_json(r):
+    return {'id':r.id,'email':r.email,'name':r.name,'macro_area':r.macro_area,
+            'shift':r.shift,'manager':r.manager,'status':r.status}
+
+@app.get('/api/registration/session')
+def registration_session(request: Request, db: Session = Depends(get_db)):
+    email = request.session.get('registration_email')
+    if not email:
+        return {'pending_login':False}
+    user = db.query(User).filter_by(email=email,active=True).first()
+    if user:
+        request.session.clear()
+        request.session['uid'] = user.id
+        request.session['csrf'] = secrets.token_urlsafe(32)
+        return {'pending_login':False}
+    r = db.query(Registration).filter_by(email=email).first()
+    return {'pending_login':True,'email':email,'name':request.session.get('registration_name',''),
+            'csrf':request.session.get('csrf'),'registration':registration_json(r) if r else None}
+
+class RegistrationBody(BaseModel):
+    name: str = Field(min_length=2,max_length=140)
+    macro_area: str
+    shift: str
+    manager: str = Field(min_length=2,max_length=140)
+
+@app.post('/api/registration')
+def register(body:RegistrationBody,request:Request,db:Session=Depends(get_db)):
+    email=registration_identity(request)
+    if body.macro_area not in AREAS or body.shift not in ('T1','T2','T3','T5'):
+        raise HTTPException(422,'Selecione uma macroárea e turno válidos.')
+    if len(body.name.strip())<2 or len(body.manager.strip())<2:
+        raise HTTPException(422,'Informe nome e gestor.')
+    if db.query(User).filter_by(email=email).first():
+        raise HTTPException(409,'Conta já cadastrada. Entre novamente.')
+    r=db.query(Registration).filter_by(email=email).first()
+    if r and r.status=='aprovado':
+        raise HTTPException(409,'Cadastro já aprovado. Entre novamente.')
+    if not r:
+        r=Registration(email=email)
+        db.add(r)
+    r.name=body.name.strip();r.macro_area=body.macro_area
+    r.shift=body.shift;r.manager=body.manager.strip();r.status='pendente'
+    try: db.commit()
+    except IntegrityError:
+        db.rollback();raise HTTPException(409,'Cadastro já enviado. Atualize a página.')
+    return registration_json(r)
+
+@app.get('/api/registrations')
+def registrations(db:Session=Depends(get_db),user:User=Depends(current_user)):
+    require_admin(user)
+    return [registration_json(r) for r in db.query(Registration).order_by(Registration.id.desc()).all()]
+
+class ApprovalBody(BaseModel):
+    role: str
+    team_id: Optional[int] = None
+
+@app.post('/api/registrations/{rid}/approve')
+def approve_registration(rid:int,body:ApprovalBody,db:Session=Depends(get_db),user:User=Depends(current_user)):
+    require_admin(user)
+    if body.role not in ('auditor','prefeito','lider'):
+        raise HTTPException(422,'Selecione um perfil operacional.')
+    r=db.get(Registration,rid)
+    if not r or r.status!='pendente':
+        raise HTTPException(404,'Solicitação pendente não encontrada.')
+    if body.team_id:
+        t=db.get(Team,body.team_id)
+        if not t or not t.active or t.macro_area!=r.macro_area or t.shift!=r.shift:
+            raise HTTPException(422,'Equipe incompatível com a área e o turno.')
+    if db.query(User).filter_by(email=r.email).first():
+        raise HTTPException(409,'Já existe usuário com este e-mail.')
+    db.add(User(name=r.name,email=r.email,password_hash='google_oauth_only',
+                role=body.role,macro_area=r.macro_area,team_id=body.team_id,active=True))
+    r.status='aprovado'
+    try:db.commit()
+    except IntegrityError:
+        db.rollback();raise HTTPException(409,'Solicitação já processada.')
+    return {'ok':True}
+
+@app.post('/api/registrations/{rid}/reject')
+def reject_registration(rid:int,db:Session=Depends(get_db),user:User=Depends(current_user)):
+    require_admin(user)
+    r=db.get(Registration,rid)
+    if not r or r.status!='pendente':raise HTTPException(404,'Solicitação pendente não encontrada.')
+    r.status='recusado';db.commit()
+    return {'ok':True}
 
 @app.get('/api/meta')
 def meta(user:User=Depends(current_user)):

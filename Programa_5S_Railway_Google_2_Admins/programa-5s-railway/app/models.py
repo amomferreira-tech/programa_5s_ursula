@@ -121,3 +121,15 @@ def make_engine():
 
 engine = make_engine()
 SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False, expire_on_commit=False)
+
+
+class Registration(Base):
+    __tablename__ = "registrations_5s"
+    id = Column(Integer, primary_key=True)
+    email = Column(String(180), nullable=False, unique=True, index=True)
+    name = Column(String(140), nullable=False)
+    macro_area = Column(String(40), nullable=False)
+    shift = Column(String(12), nullable=False)
+    manager = Column(String(140), nullable=False)
+    status = Column(String(20), nullable=False, default="pendente")
+    created_at = Column(DateTime(timezone=True), default=utcnow)
