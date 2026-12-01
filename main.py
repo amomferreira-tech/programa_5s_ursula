@@ -1,0 +1,512 @@
+"""Programa 5S: auditorias cruzadas mobile-first + planos de ação + ranking.
+Run locally: uvicorn app.main:app --reload
+"""
+from __future__ import annotations
+import io
+import os
+import re
+import secrets
+import uuid
+from datetime import date, datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+from typing import Optional
+from urllib.parse import urlencode, quote
+import httpx
+
+from fastapi import FastAPI, Depends, HTTPException, Request, UploadFile, File
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+from starlette.middleware.sessions import SessionMiddleware
+from PIL import Image, UnidentifiedImageError
+
+from .checklists import AREAS, AUDIT_TYPES, SENSOS, SCORING
+from .models import Base, SessionLocal, User, Team, Audit, Answer, Action, engine, utcnow
+from .ranking import rankings, month_range
+from .sheets import is_configured, sync_records, sync_ranking
+
+SESSION_SECRET = os.getenv("SESSION_SECRET", "")
+if not SESSION_SECRET or len(SESSION_SECRET) < 32:
+    raise RuntimeError("Configure SESSION_SECRET (mínimo 32 caracteres) no Railway / .env")
+
+app = FastAPI(title="Programa de Excelência Operacional | 5S", docs_url=None, redoc_url=None)
+BASE_DIR = Path(__file__).resolve().parent
+UPLOAD_DIR = Path(os.getenv('UPLOAD_DIR','/data/uploads')).resolve()
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+app.mount('/static', StaticFiles(directory=str(BASE_DIR/'static')), name='static')
+
+@app.on_event('startup')
+def initialize():
+    Base.metadata.create_all(bind=engine)
+    # Contas administrativas são criadas no primeiro login Google verificado,
+    # conforme GOOGLE_ADMIN_EMAILS. Não existem senhas locais.
+
+@app.middleware('http')
+async def csrf_protection(request:Request, call_next):
+    if request.url.path.startswith('/api/') and request.method in ('POST','PUT','PATCH','DELETE'):
+        expected=request.session.get('csrf')
+        supplied=request.headers.get('X-CSRF-Token')
+        if not expected or not supplied or not secrets.compare_digest(expected,supplied):
+            return JSONResponse(status_code=403,content={'detail':'Sessão expirada ou token de proteção ausente.'})
+    return await call_next(request)
+
+# Session middleware must be OUTERMOST; CSRF accesses request.session.
+app.add_middleware(SessionMiddleware, secret_key=SESSION_SECRET, same_site="lax",
+                   https_only=True, max_age=60*60*12)
+
+def get_db():
+    db=SessionLocal()
+    try: yield db
+    finally: db.close()
+
+def current_user(request:Request, db:Session=Depends(get_db)):
+    uid=request.session.get('uid')
+    if not uid: raise HTTPException(401,'Faça login para continuar.')
+    user=db.get(User,uid)
+    if not user or not user.active: raise HTTPException(401,'Acesso não autorizado.')
+    return user
+
+def require_admin(user:User):
+    if user.role!='admin': raise HTTPException(403,'Acesso restrito à coordenação.')
+
+def clean_string(value, limit=200):
+    return (value or '').strip()[:limit]
+
+def local_today():return datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+
+def to_iso(v):return v.isoformat() if v is not None else None
+
+def serialize_user(u):
+    return {'id':u.id,'name':u.name,'email':u.email,'role':u.role,'macro_area':u.macro_area,
+            'team_id':u.team_id,'active':u.active}
+
+def serialize_team(t, db):
+    p=db.get(User,t.prefeito_id) if t.prefeito_id else None
+    return {'id':t.id,'name':t.name,'macro_area':t.macro_area,'shift':t.shift,
+            'leader_name':t.leader_name,'prefeito_id':t.prefeito_id,'prefeito_name':p.name if p else None,
+            'active':t.active}
+
+def serialize_audit(a,include_answers=False):
+    result={'id':a.id,'audit_date':to_iso(a.audit_date),'program_week':a.program_week,
+            'audit_type':a.audit_type,'macro_area':a.macro_area,'team_id':a.team_id,
+            'team':a.team.name,'shift':a.team.shift,'auditor':a.auditor.name,
+            'raw_score':a.raw_score,'converted_score':float(a.converted_score),
+            'final_score':float(a.final_score),'key_question':a.key_question,'key_ok':a.key_ok,
+            'zeroed':a.zeroed,'sync_status':a.sync_status,'sync_error':a.sync_error}
+    if include_answers:
+        result['answers']=[{'number':x.number,'text':x.text,'score':x.score,'status':x.status,
+                            'note':x.note,'evidence':x.evidence} for x in a.answers]
+    return result
+
+def serialize_action(a):
+    return {'id':a.id,'audit_id':a.audit_id,'number':a.number,'team_id':a.team_id,
+            'team':a.team.name,'shift':a.team.shift,'macro_area':a.team.macro_area,
+            'registered_at':to_iso(a.registered_at),'deviation':a.deviation,'senso':a.senso,
+            'critical':a.critical,'corrective':a.corrective,'prevention':a.prevention,
+            'owner':a.owner,'due_date':to_iso(a.due_date),'status':a.status,
+            'completed_at':to_iso(a.completed_at),'completion_evidence':a.completion_evidence,
+            'recurrent':a.recurrent,'sync_status':a.sync_status,'sync_error':a.sync_error}
+
+def google_login_configured():
+    return bool(os.getenv('GOOGLE_CLIENT_ID') and os.getenv('GOOGLE_CLIENT_SECRET') and
+                os.getenv('APP_PUBLIC_URL', '').startswith('https://'))
+
+
+def google_admin_emails():
+    return {email.strip().lower() for email in os.getenv('GOOGLE_ADMIN_EMAILS', '').split(',') if email.strip()}
+
+
+def google_redirect_uri():
+    return os.environ['APP_PUBLIC_URL'].rstrip('/') + '/auth/google/callback'
+
+
+@app.get('/api/auth/providers')
+def auth_providers():
+    return {'google': google_login_configured(), 'password': False, 'sea': False}
+
+
+@app.get('/auth/google/start')
+def google_login_start(request: Request):
+    if not google_login_configured():
+        raise HTTPException(503, 'Login Google não configurado no Railway.')
+    state = secrets.token_urlsafe(32)
+    request.session.clear()
+    request.session['oauth_state'] = state
+    params = {
+        'client_id': os.environ['GOOGLE_CLIENT_ID'],
+        'redirect_uri': google_redirect_uri(),
+        'response_type': 'code',
+        'scope': 'openid email profile',
+        'state': state,
+        'access_type': 'online',
+        'prompt': 'select_account',
+    }
+    return RedirectResponse('https://accounts.google.com/o/oauth2/v2/auth?' + urlencode(params), status_code=302)
+
+
+def fetch_google_claims(code: str) -> dict:
+    # ID token verificado: aud, exp, iss, assinatura e email_verified.
+    with httpx.Client(timeout=12) as client:
+        response = client.post('https://oauth2.googleapis.com/token', data={
+            'code': code,
+            'client_id': os.environ['GOOGLE_CLIENT_ID'],
+            'client_secret': os.environ['GOOGLE_CLIENT_SECRET'],
+            'redirect_uri': google_redirect_uri(),
+            'grant_type': 'authorization_code',
+        })
+        response.raise_for_status()
+        jwt_token = response.json()['id_token']
+    from google.oauth2 import id_token
+    from google.auth.transport import requests as google_requests
+    return id_token.verify_oauth2_token(jwt_token, google_requests.Request(), os.environ['GOOGLE_CLIENT_ID'])
+
+
+@app.get('/auth/google/callback')
+def google_login_callback(request: Request, db: Session = Depends(get_db)):
+    expected = request.session.pop('oauth_state', None)
+    received = request.query_params.get('state')
+    if not expected or not received or not secrets.compare_digest(expected, received):
+        raise HTTPException(400, 'Validação de segurança Google inválida. Reinicie o login.')
+    if request.query_params.get('error'):
+        return RedirectResponse('/?auth_error=' + quote('Autenticação Google cancelada.'), status_code=302)
+    code = request.query_params.get('code')
+    if not code or not google_login_configured():
+        raise HTTPException(400, 'Autenticação Google não disponível.')
+    try:
+        claims = fetch_google_claims(code)
+    except (ValueError, KeyError, httpx.HTTPError) as exc:
+        raise HTTPException(401, 'Não foi possível confirmar a identidade Google.') from exc
+    if not claims.get('email_verified'):
+        raise HTTPException(403, 'É necessário utilizar um e-mail verificado.')
+    email = str(claims.get('email', '')).strip().lower()
+    allowed_domain = os.getenv('GOOGLE_ALLOWED_DOMAIN', '').strip().lower().lstrip('@')
+    if allowed_domain and email.split('@')[-1] != allowed_domain:
+        raise HTTPException(403, 'Sua conta Google não pertence ao domínio autorizado.')
+    # Apenas os e-mails declarados em GOOGLE_ADMIN_EMAILS entram como
+    # coordenação sem cadastro prévio. Demais pessoas precisam ser cadastradas.
+    admin_emails = google_admin_emails()
+    user = db.query(User).filter_by(email=email, active=True).first()
+    if user is None:
+        if email not in admin_emails:
+            raise HTTPException(403, 'Conta não cadastrada. Solicite acesso à coordenação do 5S.')
+        user = User(name=clean_string(claims.get('name') or 'Coordenação 5S', 140),
+                    email=email, password_hash='google_oauth_only', role='admin', macro_area=None)
+        db.add(user)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            user = db.query(User).filter_by(email=email, active=True).first()
+            if user is None:
+                raise HTTPException(403, 'Conta não habilitada.')
+    elif email in admin_emails and user.role != 'admin':
+        # Se um dos administradores já estiver cadastrado no banco com outro
+        # perfil, respeite a lista explícita de administradores autorizados.
+        user.role = 'admin'
+        db.commit()
+    request.session.clear()
+    request.session['uid'] = user.id
+    request.session['csrf'] = secrets.token_urlsafe(32)
+    return RedirectResponse('/', status_code=302)
+
+
+@app.get('/')
+def index(): return FileResponse(BASE_DIR/'static'/'index.html')
+
+@app.get('/manifest.webmanifest')
+def manifest(): return FileResponse(BASE_DIR/'static'/'manifest.webmanifest',media_type='application/manifest+json')
+
+@app.get('/health')
+def health(db:Session=Depends(get_db)):
+    try:db.execute(text('SELECT 1'));return {'status':'ok'}
+    except Exception as exc: raise HTTPException(503,'Banco indisponível') from exc
+
+@app.get('/api/me')
+def me(request:Request,user:User=Depends(current_user)):
+    return {'user':serialize_user(user),'csrf':request.session.get('csrf'),'sheets_configured':is_configured(),
+            'program_name':'Programa de Excelência Operacional · 5S','google_login':google_login_configured()}
+
+@app.post('/api/logout')
+def logout(request:Request,user:User=Depends(current_user)):
+    request.session.clear();return {'ok':True}
+
+@app.get('/api/meta')
+def meta(user:User=Depends(current_user)):
+    return {'areas':AREAS,'sensos':SENSOS,'scale':SCORING,'audit_types':AUDIT_TYPES,
+            'criteria_status':'propostos, pendentes de validação formal com liderança/HSE'}
+
+@app.get('/api/teams')
+def teams(db:Session=Depends(get_db),user:User=Depends(current_user)):
+    return [serialize_team(t,db) for t in db.query(Team).order_by(Team.macro_area,Team.name,Team.shift).all()]
+
+class TeamBody(BaseModel):
+    name:str=Field(min_length=2,max_length=110)
+    macro_area:str
+    shift:str
+    leader_name:str=''
+    prefeito_id:Optional[int]=None
+    active:bool=True
+
+
+def check_team_payload(payload:TeamBody,db):
+    if payload.macro_area not in AREAS: raise HTTPException(422,'Macroárea inválida.')
+    if payload.shift not in ('T1','T2','T3','T5','Outro'): raise HTTPException(422,'Turno inválido para esta implantação.')
+    if payload.prefeito_id:
+        prefeito=db.get(User,payload.prefeito_id)
+        if not prefeito or prefeito.role!='prefeito' or prefeito.macro_area!=payload.macro_area:
+            raise HTTPException(422,'Prefeito deve estar cadastrado na mesma macroárea.')
+
+@app.post('/api/teams',status_code=201)
+def create_team(body:TeamBody,db:Session=Depends(get_db),user:User=Depends(current_user)):
+    require_admin(user);check_team_payload(body,db)
+    team=Team(name=body.name.strip(),macro_area=body.macro_area,shift=body.shift,
+              leader_name=clean_string(body.leader_name,140),prefeito_id=body.prefeito_id,active=body.active)
+    db.add(team)
+    try:db.commit()
+    except IntegrityError: db.rollback();raise HTTPException(409,'Essa área/equipe/turno já está cadastrada.')
+    return serialize_team(team,db)
+
+@app.put('/api/teams/{team_id}')
+def update_team(team_id:int,body:TeamBody,db:Session=Depends(get_db),user:User=Depends(current_user)):
+    require_admin(user);check_team_payload(body,db)
+    obj=db.get(Team,team_id)
+    if not obj:raise HTTPException(404,'Equipe não encontrada.')
+    obj.name=body.name.strip();obj.macro_area=body.macro_area;obj.shift=body.shift
+    obj.leader_name=clean_string(body.leader_name,140);obj.prefeito_id=body.prefeito_id;obj.active=body.active
+    try:db.commit()
+    except IntegrityError:db.rollback();raise HTTPException(409,'Equipe duplicada.')
+    return serialize_team(obj,db)
+
+@app.get('/api/users')
+def users(db:Session=Depends(get_db),user:User=Depends(current_user)):
+    return [serialize_user(u) for u in db.query(User).order_by(User.name).all()]
+
+class UserBody(BaseModel):
+    name:str=Field(min_length=2,max_length=140)
+    email:str=Field(min_length=4,max_length=180)
+    role:str
+    macro_area:Optional[str]=None
+    team_id:Optional[int]=None
+
+@app.post('/api/users',status_code=201)
+def create_user(body:UserBody,db:Session=Depends(get_db),user:User=Depends(current_user)):
+    require_admin(user)
+    if body.role not in ('admin','auditor','lider','prefeito'):raise HTTPException(422,'Perfil inválido.')
+    if body.macro_area and body.macro_area not in AREAS:raise HTTPException(422,'Macroárea inválida.')
+    if body.role!='admin' and not body.macro_area:raise HTTPException(422,'Macroárea obrigatória para este perfil.')
+    if body.team_id:
+        team=db.get(Team,body.team_id)
+        if not team or team.macro_area != body.macro_area:raise HTTPException(422,'Equipe incompatível com macroárea.')
+    user2=User(name=body.name.strip(),email=body.email.strip().lower(),role=body.role,
+               macro_area=body.macro_area or None,team_id=body.team_id,password_hash='google_oauth_only')
+    db.add(user2)
+    try:db.commit()
+    except IntegrityError:db.rollback();raise HTTPException(409,'E-mail já cadastrado.')
+    return serialize_user(user2)
+
+class UserUpdate(BaseModel):
+    active:Optional[bool]=None
+    macro_area:Optional[str]=None
+    team_id:Optional[int]=None
+
+@app.patch('/api/users/{uid}')
+def update_user(uid:int,body:UserUpdate,db:Session=Depends(get_db),user:User=Depends(current_user)):
+    require_admin(user)
+    obj=db.get(User,uid)
+    if not obj:raise HTTPException(404,'Usuário não encontrado')
+    changes=body.model_fields_set
+    if 'active' in changes:
+        if obj.id==user.id and body.active is False:raise HTTPException(422,'Não é possível desativar seu próprio usuário.')
+        obj.active=body.active
+    if 'macro_area' in changes:
+        if body.macro_area and body.macro_area not in AREAS:raise HTTPException(422,'Macroárea inválida')
+        obj.macro_area=body.macro_area
+    if 'team_id' in changes:
+        if body.team_id:
+            team=db.get(Team,body.team_id)
+            if not team or team.macro_area!=obj.macro_area:raise HTTPException(422,'Equipe inválida')
+        obj.team_id=body.team_id
+    db.commit();return serialize_user(obj)
+
+@app.post('/api/upload',status_code=201)
+async def upload(file:UploadFile=File(...),user:User=Depends(current_user)):
+    allowed={'image/jpeg','image/png','image/webp'}
+    if file.content_type not in allowed: raise HTTPException(422,'Envie uma foto JPG, PNG ou WebP.')
+    raw=await file.read(8*1024*1024+1)
+    if len(raw)>8*1024*1024:raise HTTPException(413,'Foto acima de 8 MB.')
+    try:
+        img=Image.open(io.BytesIO(raw));img.verify()
+        img=Image.open(io.BytesIO(raw));img=img.convert('RGB')
+        img.thumbnail((1800,1800))
+    except (UnidentifiedImageError,ValueError,OSError):raise HTTPException(422,'Arquivo de imagem inválido.')
+    name=f'{uuid.uuid4().hex}.jpg'
+    img.save(UPLOAD_DIR/name,format='JPEG',quality=82,optimize=True)
+    return {'path':name,'url':f'/api/uploads/{name}'}
+
+@app.get('/api/uploads/{name}')
+def media(name:str,user:User=Depends(current_user)):
+    if not re.fullmatch(r'[a-f0-9]{32}\.jpg',name):raise HTTPException(404)
+    path=UPLOAD_DIR/name
+    if not path.is_file():raise HTTPException(404,'Evidência não localizada. Confira o volume persistente.')
+    return FileResponse(path,media_type='image/jpeg',headers={'Cache-Control':'private, max-age=600'})
+
+class PlanBody(BaseModel):
+    senso:str
+    critical:bool=False
+    deviation:str=Field(min_length=3,max_length=3000)
+    corrective:str=Field(min_length=3,max_length=3000)
+    prevention:str=''
+    owner:str=Field(min_length=2,max_length=140)
+    due_date:date
+    recurrent:bool=False
+
+class AnswerBody(BaseModel):
+    number:int=Field(ge=1,le=10)
+    score:int=Field(ge=0,le=4)
+    status:str
+    note:str=''
+    evidence:Optional[str]=None
+    plan:Optional[PlanBody]=None
+
+class AuditBody(BaseModel):
+    team_id:int
+    audit_date:date
+    program_week:int=Field(ge=1,le=12)
+    audit_type:str
+    answers:list[AnswerBody]
+
+
+def validate_evidence_path(path):
+    if path is None or path=='':return None
+    if not re.fullmatch(r'[a-f0-9]{32}\.jpg',path) or not (UPLOAD_DIR/path).is_file():
+        raise HTTPException(422,'Evidência inválida ou indisponível.')
+    return path
+
+@app.post('/api/audits',status_code=201)
+def create_audit(body:AuditBody,db:Session=Depends(get_db),user:User=Depends(current_user)):
+    if not user.macro_area:raise HTTPException(403,'Cadastre a macroárea de origem do auditor antes de auditar.')
+    team=db.get(Team,body.team_id)
+    if not team or not team.active:raise HTTPException(422,'Equipe não encontrada ou inativa.')
+    if team.macro_area==user.macro_area or (user.team_id and user.team_id==team.id):
+        raise HTTPException(403,'Auditoria cruzada: não é permitido avaliar a própria macroárea/equipe.')
+    if body.audit_type not in AUDIT_TYPES:raise HTTPException(422,'Tipo de auditoria inválido.')
+    if len(body.answers)!=10 or {x.number for x in body.answers}!=set(range(1,11)):
+        raise HTTPException(422,'É obrigatório responder às 10 perguntas, sem duplicatas.')
+    qmap={x.number:x for x in body.answers}
+    key=AREAS[team.macro_area]['key']
+    for answer in body.answers:
+        if answer.status not in ('OK','Não OK'):raise HTTPException(422,f'Pergunta {answer.number}: status inválido')
+        validate_evidence_path(answer.evidence)
+        if answer.status=='Não OK':
+            if not answer.plan:raise HTTPException(422,f'Pergunta {answer.number}: informe o plano de ação para o desvio.')
+            if answer.plan.senso not in SENSOS:raise HTTPException(422,f'Pergunta {answer.number}: senso inválido')
+            if not answer.note.strip() and not answer.evidence:
+                raise HTTPException(422,f'Pergunta {answer.number}: descreva ou fotografe o desvio.')
+        if answer.plan and answer.plan.senso not in SENSOS:
+            raise HTTPException(422,f'Pergunta {answer.number}: senso inválido')
+    raw=sum(x.score for x in body.answers)
+    converted=raw*2.5
+    key_ok=qmap[key].status=='OK'
+    a=Audit(audit_date=body.audit_date,program_week=body.program_week,audit_type=body.audit_type,
+            macro_area=team.macro_area,team_id=team.id,auditor_id=user.id,key_question=key,
+            key_ok=key_ok,raw_score=raw,converted_score=converted,final_score=converted if key_ok else 0,
+            zeroed=not key_ok)
+    db.add(a);db.flush()
+    for answer in sorted(body.answers,key=lambda x:x.number):
+        db.add(Answer(audit_id=a.id,number=answer.number,text=AREAS[team.macro_area]['questions'][answer.number-1],
+                      score=answer.score,status=answer.status,note=clean_string(answer.note,3000),evidence=answer.evidence))
+        if answer.status=='Não OK':
+            p=answer.plan
+            db.add(Action(audit_id=a.id,number=answer.number,team_id=team.id,
+                          registered_at=body.audit_date,deviation=p.deviation.strip(),senso=p.senso,
+                          critical=p.critical,corrective=p.corrective.strip(),prevention=p.prevention.strip(),
+                          owner=p.owner.strip(),due_date=p.due_date,recurrent=p.recurrent))
+    db.commit()
+    a=db.get(Audit,a.id)
+    sync=sync_records(db,audits=[a],actions=db.query(Action).filter_by(audit_id=a.id).all())
+    return {'audit':serialize_audit(a,True),'sync':sync}
+
+@app.get('/api/audits')
+def audits(db:Session=Depends(get_db),user:User=Depends(current_user)):
+    data=db.query(Audit).order_by(Audit.audit_date.desc(),Audit.id.desc()).limit(250).all()
+    return [serialize_audit(a) for a in data]
+
+@app.get('/api/audits/{aid}')
+def get_audit(aid:int,db:Session=Depends(get_db),user:User=Depends(current_user)):
+    obj=db.get(Audit,aid)
+    if not obj:raise HTTPException(404,'Auditoria não encontrada')
+    result=serialize_audit(obj,True)
+    result['actions']=[serialize_action(a) for a in db.query(Action).filter_by(audit_id=aid).order_by(Action.number).all()]
+    return result
+
+@app.get('/api/actions')
+def actions(db:Session=Depends(get_db),user:User=Depends(current_user)):
+    return [serialize_action(a) for a in db.query(Action).order_by(Action.due_date,Action.id).limit(500).all()]
+
+class ActionUpdate(BaseModel):
+    status:str
+    completion_evidence:Optional[str]=None
+    prevention:Optional[str]=None
+
+@app.patch('/api/actions/{aid}')
+def update_action(aid:int,body:ActionUpdate,db:Session=Depends(get_db),user:User=Depends(current_user)):
+    a=db.get(Action,aid)
+    if not a:raise HTTPException(404,'Ação não encontrada')
+    if user.role!='admin' and not (user.macro_area==a.team.macro_area and user.role in ('lider','prefeito')):
+        raise HTTPException(403,'Somente a coordenação ou a liderança/prefeito da macroárea pode atualizar esta ação.')
+    if body.status not in ('Pendente','Em andamento','Concluída'):
+        raise HTTPException(422,'Status inválido')
+    if body.completion_evidence: a.completion_evidence=validate_evidence_path(body.completion_evidence)
+    if body.prevention is not None:a.prevention=clean_string(body.prevention,3000)
+    a.status=body.status
+    if body.status=='Concluída':
+        if not a.completion_evidence:raise HTTPException(422,'Anexe foto de conclusão antes de concluir a ação.')
+        a.completed_at=local_today()
+    else:a.completed_at=None
+    a.sync_status='pendente';db.commit()
+    sync=sync_records(db,audits=[],actions=[a])
+    # Refresh linked audit summary, when available (action status).
+    linked=db.get(Audit,a.audit_id)
+    if linked: linked.sync_status='pendente';db.commit();sync_records(db,audits=[linked],actions=[])
+    return {'action':serialize_action(a),'sync':sync}
+
+@app.get('/api/ranking')
+def get_ranking(period:Optional[str]=None,db:Session=Depends(get_db),user:User=Depends(current_user)):
+    period=period or local_today().strftime('%Y-%m')
+    try: month_range(period)
+    except (ValueError,TypeError):raise HTTPException(422,'Período deve ser AAAA-MM.')
+    return rankings(db,period)
+
+@app.get('/api/dashboard')
+def dashboard(db:Session=Depends(get_db),user:User=Depends(current_user)):
+    all_audits=db.query(Audit).all();all_actions=db.query(Action).all()
+    official=[a for a in all_audits if a.audit_type in ('oficial','cruzada')]
+    return {'audits':len(all_audits),'official':len(official),
+            'average':round(sum(float(a.final_score) for a in official)/len(official),1) if official else None,
+            'zeroed':sum(a.zeroed for a in official),
+            'pending_actions':sum(a.status!='Concluída' for a in all_actions),
+            'critical_pending':sum(a.critical and a.status!='Concluída' for a in all_actions),
+            'sheets_configured':is_configured(),
+            'sheets_pending':sum(a.sync_status!='sincronizado' for a in all_audits)+sum(a.sync_status!='sincronizado' for a in all_actions),
+            'week_schedule':[
+                {'weeks':'1–2','label':'Diagnóstico','detail':'Auditorias de referência (fora do ranking)'},
+                {'weeks':'3–4','label':'Treinamento','detail':'Prefeitos, padrões e calibração'},
+                {'weeks':'5–8','label':'Oficiais','detail':'1 auditoria por equipe/semana'},
+                {'weeks':'9–12','label':'Cruzadas','detail':'Rodízio, correções e consolidação'},
+            ]}
+
+@app.post('/api/sync')
+def retry_sync(db:Session=Depends(get_db),user:User=Depends(current_user)):
+    require_admin(user);return sync_records(db)
+
+@app.post('/api/sync-ranking')
+def retry_ranking(period:str,db:Session=Depends(get_db),user:User=Depends(current_user)):
+    require_admin(user)
+    try:month_range(period)
+    except ValueError:raise HTTPException(422,'Período inválido')
+    try:return sync_ranking(db,period)
+    except Exception as exc:raise HTTPException(502,f'Sincronização falhou: {str(exc)[:250]}')
