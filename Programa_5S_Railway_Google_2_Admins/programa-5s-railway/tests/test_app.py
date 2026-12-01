@@ -1,0 +1,124 @@
+"""Testes locais usando OAuth Google simulado (nenhuma chamada real ao Google)."""
+import io
+import os
+import tempfile
+from pathlib import Path
+from urllib.parse import urlparse, parse_qs
+
+TEST_DIR = Path(tempfile.mkdtemp(prefix='programa5s-google-test-'))
+os.environ['DATABASE_URL'] = 'sqlite:///' + str(TEST_DIR/'test.db')
+os.environ['SESSION_SECRET'] = 'teste-uma-chave-longa-e-aleatoria-com-64-caracteres-00000000'
+os.environ['UPLOAD_DIR'] = str(TEST_DIR/'uploads')
+os.environ['GOOGLE_ADMIN_EMAILS'] = 'amom.ferreira@shopee.com,ursula.fragata@shopee.com'
+os.environ['GOOGLE_ALLOWED_DOMAIN'] = 'shopee.com'
+os.environ['GOOGLE_CLIENT_ID'] = 'test-client.apps.googleusercontent.com'
+os.environ['GOOGLE_CLIENT_SECRET'] = 'segredo-test-only'
+os.environ['APP_PUBLIC_URL'] = 'https://testserver'
+os.environ.pop('GOOGLE_SERVICE_ACCOUNT_JSON', None)
+
+from fastapi.testclient import TestClient
+from PIL import Image
+import app.main as main
+from app.checklists import AREAS
+
+
+def oauth_login(client, monkeypatch, email, expect_status=302):
+    """Faz o fluxo real de state+sessão; substitui SOMENTE validação remota do ID token."""
+    monkeypatch.setattr(main, 'fetch_google_claims', lambda code: {
+        'email': email, 'email_verified': True, 'name': email.split('@')[0],
+        'iss': 'https://accounts.google.com'
+    })
+    begin = client.get('/auth/google/start', follow_redirects=False)
+    assert begin.status_code == 302
+    redirect = urlparse(begin.headers['location'])
+    assert redirect.netloc == 'accounts.google.com'
+    query = parse_qs(redirect.query)
+    assert query['redirect_uri'] == ['https://testserver/auth/google/callback']
+    finish = client.get('/auth/google/callback', params={'code': 'token-mock','state':query['state'][0]},follow_redirects=False)
+    assert finish.status_code == expect_status, finish.text
+    if expect_status == 302:
+        me = client.get('/api/me')
+        assert me.status_code == 200, me.text
+        return {'X-CSRF-Token':me.json()['csrf']}
+
+
+def post(client,path,data,headers):
+    r=client.post(path,json=data,headers=headers)
+    assert r.status_code in (200,201),r.text
+    return r.json()
+
+
+def test_google_only_and_two_administrators(monkeypatch):
+    with TestClient(main.app,base_url='https://testserver') as client:
+        assert client.get('/api/auth/providers').json()=={'google':True,'password':False,'sea':False}
+        assert client.post('/api/login',json={'email':'x','password':'x'}).status_code in (403,404)
+        for email in ('amom.ferreira@shopee.com','ursula.fragata@shopee.com'):
+            oauth_login(client,monkeypatch,email)
+            user=client.get('/api/me').json()['user']
+            assert user['email']==email and user['role']=='admin'
+        # Fora da lista não ganha cadastro automaticamente
+        oauth_login(client,monkeypatch,'desconhecido@shopee.com',expect_status=403)
+        # Conta Google de outro domínio é bloqueada
+        oauth_login(client,monkeypatch,'outro@gmail.com',expect_status=403)
+
+
+def test_cross_audit_key_question_and_action_flow(monkeypatch):
+    with TestClient(main.app,base_url='https://testserver') as client:
+        headers=oauth_login(client,monkeypatch,'amom.ferreira@shopee.com')
+        assert client.get('/health').json()['status']=='ok'
+        inbound=post(client,'/api/teams',{'name':'Line Haul','macro_area':'Inbound','shift':'T1','leader_name':'Líder A'},headers)
+        processing=post(client,'/api/teams',{'name':'Esteira A','macro_area':'Processamento','shift':'T2','leader_name':'Líder B'},headers)
+        outbound=post(client,'/api/teams',{'name':'Stage Out','macro_area':'Outbound','shift':'T3','leader_name':'Líder C'},headers)
+        post(client,'/api/users',{'name':'Auditor Processamento','email':'auditor@shopee.com',
+                                  'role':'auditor','macro_area':'Processamento'},headers)
+        post(client,'/api/users',{'name':'Líder Inbound','email':'lider@shopee.com',
+                                  'role':'lider','macro_area':'Inbound'},headers)
+        client.post('/api/logout',headers=headers)
+        auditor=oauth_login(client,monkeypatch,'auditor@shopee.com')
+        answers=[{'number':i,'score':4,'status':'OK','note':'','evidence':None} for i in range(1,11)]
+        answers[3]={'number':4,'score':4,'status':'Não OK','note':'Direcionamento incorreto ao grid','evidence':None,
+                    'plan':{'senso':'Padronização','critical':True,'deviation':'Volume encaminhado para grid incorreto',
+                            'corrective':'Corrigir direcionamento conforme PDA','prevention':'Reforçar orientação',
+                            'owner':'Lider Inbound','due_date':'2026-12-04','recurrent':False}}
+        doc={'team_id':inbound['id'],'audit_date':'2026-12-01','program_week':5,'audit_type':'oficial','answers':answers}
+        own={**doc,'team_id':processing['id']}
+        forbidden=client.post('/api/audits',json=own,headers=auditor)
+        assert forbidden.status_code==403
+        missing_action={**doc,'answers':[dict(x) for x in answers]}
+        missing_action['answers'][3].pop('plan',None)
+        invalid=client.post('/api/audits',json=missing_action,headers=auditor)
+        assert invalid.status_code==422
+        audit=post(client,'/api/audits',doc,auditor)['audit']
+        assert audit['raw_score']==40 and audit['converted_score']==100
+        assert audit['key_question']==4 and audit['zeroed'] and audit['final_score']==0
+        assert audit['sync_status']=='pendente'
+        actions=client.get('/api/actions').json()
+        assert len(actions)==1 and actions[0]['critical']
+        leader=oauth_login(client,monkeypatch,'lider@shopee.com')
+        no_photo=client.patch('/api/actions/'+str(actions[0]['id']),json={'status':'Concluída'},headers=leader)
+        assert no_photo.status_code==422
+        img=Image.new('RGB',(120,80),color='orange');buf=io.BytesIO();img.save(buf,format='PNG')
+        uploaded=client.post('/api/upload',files={'file':('evidencia.png',buf.getvalue(),'image/png')},headers=leader)
+        assert uploaded.status_code==201,uploaded.text
+        image_path=uploaded.json()['path'];assert Path(os.environ['UPLOAD_DIR'],image_path).exists()
+        done=client.patch('/api/actions/'+str(actions[0]['id']),json={'status':'Concluída','completion_evidence':image_path},headers=leader)
+        assert done.status_code==200,done.text
+        rank=client.get('/api/ranking?period=2026-12').json()
+        assert len(rank)==1 and rank[0]['average']==0 and rank[0]['zeroed']==1
+        assert AREAS['Outbound']['key']==7 and AREAS['Processamento']['key']==10
+        good_answers=[{'number':i,'score':4,'status':'OK','note':'Conforme','evidence':None} for i in range(1,11)]
+        auditor=oauth_login(client,monkeypatch,'auditor@shopee.com')
+        good=post(client,'/api/audits',{**doc,'team_id':outbound['id'],'answers':good_answers},auditor)['audit']
+        assert good['key_question']==7 and good['final_score']==100 and not good['zeroed']
+        second_rank=client.get('/api/ranking?period=2026-12').json()
+        assert second_rank[0]['team']=='Stage Out' and second_rank[0]['average']==100
+        assert second_rank[1]['team']=='Line Haul' and second_rank[1]['average']==0
+
+
+def test_csrf_and_team_validation(monkeypatch):
+    with TestClient(main.app,base_url='https://testserver') as client:
+        headers=oauth_login(client,monkeypatch,'ursula.fragata@shopee.com')
+        row={'name':'First Mile','macro_area':'Inbound','shift':'T2'}
+        assert client.post('/api/teams',json=row).status_code==403
+        post(client,'/api/teams',row,headers)
+        assert client.post('/api/teams',json=row,headers=headers).status_code==409
