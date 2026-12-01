@@ -488,7 +488,7 @@ def validate_evidence_path(path):
 
 @app.post('/api/audits',status_code=201)
 def create_audit(body:AuditBody,db:Session=Depends(get_db),user:User=Depends(current_user)):
-    if not user.macro_area:raise HTTPException(403,'Cadastre a macroárea de origem do auditor antes de auditar.')
+    if not user.macro_area and user.role!='admin':raise HTTPException(403,'Cadastre a macroárea de origem do auditor antes de auditar.')
     team=db.get(Team,body.team_id)
     if not team or not team.active:raise HTTPException(422,'Equipe não encontrada ou inativa.')
     if team.macro_area==user.macro_area or (user.team_id and user.team_id==team.id):
