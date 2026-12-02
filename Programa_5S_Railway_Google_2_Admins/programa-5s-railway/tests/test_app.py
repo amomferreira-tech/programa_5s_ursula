@@ -130,3 +130,27 @@ def test_csrf_and_team_validation(monkeypatch):
         assert client.post('/api/teams',json=row).status_code==403
         post(client,'/api/teams',row,headers)
         assert client.post('/api/teams',json=row,headers=headers).status_code==409
+
+
+def test_external_google_registration(monkeypatch):
+    # The existing Railway value remains compatible, without widening to Gmail.
+    monkeypatch.setenv('GOOGLE_ALLOWED_DOMAIN','shopee.com')
+    assert main.is_allowed_google_email('user@shopee.com')
+    assert main.is_allowed_google_email('user@shopeemobile-external.com')
+    assert not main.is_allowed_google_email('user@shopee.com.example.org')
+    assert not main.is_allowed_google_email('user@gmail.com')
+    monkeypatch.setenv('GOOGLE_ALLOWED_DOMAIN','shopee.com,shopeemobile-external.com')
+    with TestClient(main.app,base_url='https://testserver') as client:
+        email='external-registration-test@shopeemobile-external.com'
+        monkeypatch.setattr(main,'fetch_google_claims',lambda code:{
+            'email':email,'email_verified':True,'name':'External Test'})
+        start=client.get('/auth/google/start',follow_redirects=False)
+        state=parse_qs(urlparse(start.headers['location']).query)['state'][0]
+        callback=client.get('/auth/google/callback',params={'code':'mock','state':state},follow_redirects=False)
+        assert callback.status_code==302,callback.text
+        assert callback.headers['location']=='/?cadastro=1'
+        session=client.get('/api/registration/session').json()
+        assert session['pending_login'] and session['email']==email
+        result=post(client,'/api/registration',{'name':'External Test','area':'First Mile','shift':'T4','manager':'Gestor Teste'},{'X-CSRF-Token':session['csrf']})
+        assert result['status']=='pendente'
+        assert client.get('/api/me').status_code==401

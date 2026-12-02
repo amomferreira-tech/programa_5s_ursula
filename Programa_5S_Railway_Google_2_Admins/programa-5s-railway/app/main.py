@@ -160,6 +160,20 @@ def google_admin_emails():
     return {email.strip().lower() for email in os.getenv('GOOGLE_ADMIN_EMAILS', '').split(',') if email.strip()}
 
 
+SHOPEE_GOOGLE_DOMAINS = frozenset({'shopee.com', 'shopeemobile-external.com'})
+
+def google_allowed_domains():
+    configured = {d.strip().lower().lstrip('@') for d in
+                  os.getenv('GOOGLE_ALLOWED_DOMAIN', '').split(',') if d.strip()}
+    # Compatibility with the previous Railway configuration.
+    if not configured or configured == {'shopee.com'}:
+        return SHOPEE_GOOGLE_DOMAINS
+    return SHOPEE_GOOGLE_DOMAINS.intersection(configured)
+
+def is_allowed_google_email(email):
+    local, sep, domain = (email or '').strip().lower().rpartition('@')
+    return bool(sep and local and '@' not in local and domain in google_allowed_domains())
+
 def google_redirect_uri():
     return os.environ['APP_PUBLIC_URL'].rstrip('/') + '/auth/google/callback'
 
@@ -223,9 +237,8 @@ def google_login_callback(request: Request, db: Session = Depends(get_db)):
     if not claims.get('email_verified'):
         raise HTTPException(403, 'É necessário utilizar um e-mail verificado.')
     email = str(claims.get('email', '')).strip().lower()
-    allowed_domain = os.getenv('GOOGLE_ALLOWED_DOMAIN', '').strip().lower().lstrip('@')
-    if allowed_domain and email.split('@')[-1] != allowed_domain:
-        raise HTTPException(403, 'Sua conta Google não pertence ao domínio autorizado.')
+    if not is_allowed_google_email(email):
+        raise HTTPException(403, 'Use uma conta Google @shopee.com ou @shopeemobile-external.com autorizada.')
     # Apenas os e-mails declarados em GOOGLE_ADMIN_EMAILS entram como
     # coordenação sem cadastro prévio. Demais pessoas precisam ser cadastradas.
     admin_emails = google_admin_emails()
@@ -234,8 +247,6 @@ def google_login_callback(request: Request, db: Session = Depends(get_db)):
         if email not in admin_emails:
             if db.query(User).filter_by(email=email).first():
                 raise HTTPException(403, 'Conta desativada. Solicite acesso à coordenação do 5S.')
-            if not email.endswith('@shopee.com'):
-                raise HTTPException(403, 'Cadastro disponível apenas para contas corporativas Shopee.')
             request.session.clear()
             request.session['registration_email'] = email
             request.session['registration_name'] = clean_string(claims.get('name'), 140)
@@ -284,8 +295,8 @@ def logout(request:Request,user:User=Depends(current_user)):
 
 def registration_identity(request: Request):
     email = request.session.get('registration_email')
-    if not email or not email.endswith('@shopee.com'):
-        raise HTTPException(403, 'Entre com sua conta Google corporativa.')
+    if not is_allowed_google_email(email):
+        raise HTTPException(403, 'Entre com sua conta Google @shopee.com ou @shopeemobile-external.com.')
     return email
 
 def registration_json(r):
@@ -300,6 +311,9 @@ def registration_json(r):
 def registration_session(request: Request, db: Session = Depends(get_db)):
     email = request.session.get('registration_email')
     if not email:
+        return {'pending_login':False}
+    if not is_allowed_google_email(email):
+        request.session.clear()
         return {'pending_login':False}
     user = db.query(User).filter_by(email=email,active=True).first()
     if user:

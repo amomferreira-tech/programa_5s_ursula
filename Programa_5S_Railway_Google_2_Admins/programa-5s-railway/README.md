@@ -42,7 +42,7 @@ Aplicativo **mobile-first** para auditorias cruzadas da Shopee (RJ4), com cadast
 | `GOOGLE_ADMIN_EMAILS` | `amom.ferreira@shopee.com,ursula.fragata@shopee.com`. As duas contas recebem acesso admin no primeiro login Google verificado. |
 | `GOOGLE_SPREADSHEET_ID` | `1MNQjqSDrCFxvznAVWt2whnlDIUEfUO63oRM1LGpRnwQ` |
 | `GOOGLE_SERVICE_ACCOUNT_JSON` | JSON privado da conta de serviço, com acesso Editor à planilha (necessário para sincronizar, pode configurar depois do primeiro login) |
-| `GOOGLE_ALLOWED_DOMAIN` | `shopee.com` para restringir acesso às contas corporativas |
+| `GOOGLE_ALLOWED_DOMAIN` | `shopee.com,shopeemobile-external.com` — aceita ambos os domínios corporativos. O valor legado `shopee.com` também aceita ambos nesta versão. |
 
 Não são necessárias as variáveis `BOOTSTRAP_EMAIL`, `BOOTSTRAP_PASSWORD`, `BOOTSTRAP_MACROAREA` nem `COOKIE_SECURE` nesta versão. Os dois administradores fazem login com os e-mails em `GOOGLE_ADMIN_EMAILS`. A coordenação cadastra os demais e-mails e perfis; outras contas Google não são cadastradas automaticamente.
 
@@ -177,4 +177,4 @@ O login Sea fica para uma etapa futura.
 **Atenção:** `GOOGLE_CLIENT_ID` e `GOOGLE_CLIENT_SECRET` são distintos de `GOOGLE_SERVICE_ACCOUNT_JSON`, que serve somente para escrever na planilha. Nunca publique segredos no GitHub. Não habilite a publicação de credenciais OAuth fora do ambiente privado do Railway.
 
 ### Atualização: Google-only (sem senha)
-O login local por senha foi removido; `GOOGLE_ADMIN_EMAILS` declara os dois administradores verificados. O cadastro de usuários na Administração exige somente nome, e-mail, papel e macroárea. Com `GOOGLE_ALLOWED_DOMAIN=shopee.com`, somente contas com e-mail verificado `@shopee.com` poderão entrar. O login Sea será considerado numa etapa futura.
+O login local por senha foi removido; `GOOGLE_ADMIN_EMAILS` declara os dois administradores verificados. O cadastro de usuários na Administração exige somente nome, e-mail, papel e macroárea. Os domínios corporativos autorizados são `@shopee.com` e `@shopeemobile-external.com`. Novos usuários devem completar o cadastro e aguardar aprovação da coordenação. O login Sea será considerado numa etapa futura.
