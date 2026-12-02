@@ -89,3 +89,11 @@ img.logo-mark,.login-showcase img.logo-mark{object-fit:contain;background:#fff;p
 .login-form-brand{display:block;width:min(100%,320px);height:auto;background:#fff;border-radius:10px;padding:9px;margin-bottom:22px}
 .login-program-logo{width:min(100%,480px);height:auto;padding:9px;background:#fff;box-sizing:border-box}
 @media(max-width:850px){.brand-logo-approved{max-width:250px}}
+
+/* Safe presentation mode. */
+.demo-banner{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:15px 18px;border:1px solid var(--accent);border-left:4px solid var(--accent);background:var(--accent-soft);color:var(--text);border-radius:10px;margin-bottom:16px}
+.demo-banner strong{display:block;font-size:12px;letter-spacing:.08em;color:var(--accent);margin-bottom:4px}
+.demo-banner span{font-size:12px;color:var(--muted)}
+.demo-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.demo-banner .btn{white-space:nowrap}
+@media(max-width:700px){.demo-banner{align-items:flex-start;flex-direction:column}.demo-tools{flex-wrap:wrap}.hero-action{flex-shrink:1}}
