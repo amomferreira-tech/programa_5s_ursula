@@ -151,6 +151,7 @@ def test_external_google_registration(monkeypatch):
         assert callback.headers['location']=='/?cadastro=1'
         session=client.get('/api/registration/session').json()
         assert session['pending_login'] and session['email']==email
-        result=post(client,'/api/registration',{'name':'External Test','area':'First Mile','shift':'T4','manager':'Gestor Teste'},{'X-CSRF-Token':session['csrf']})
+        result=post(client,'/api/registration',{'name':'External Test','requested_role':'supervisor','area':'First Mile','shift':'T4','manager':'Gestor Teste'},{'X-CSRF-Token':session['csrf']})
         assert result['status']=='pendente'
+        assert result['requested_role']=='supervisor'
         assert client.get('/api/me').status_code==401

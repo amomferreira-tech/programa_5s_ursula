@@ -18,7 +18,7 @@ from fastapi import FastAPI, Depends, HTTPException, Request, UploadFile, File
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy import text
+from sqlalchemy import text, inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.middleware.sessions import SessionMiddleware
@@ -68,6 +68,12 @@ def seed_operational_teams():
 @app.on_event('startup')
 def initialize():
     Base.metadata.create_all(bind=engine)
+    # Additive migration: preserve registrations already in production.
+    with engine.begin() as conn:
+        if engine.dialect.name == 'postgresql':
+            conn.execute(text('ALTER TABLE registrations_5s ADD COLUMN IF NOT EXISTS requested_role VARCHAR(20)'))
+        elif 'requested_role' not in {c['name'] for c in inspect(conn).get_columns('registrations_5s')}:
+            conn.execute(text('ALTER TABLE registrations_5s ADD COLUMN requested_role VARCHAR(20)'))
     seed_operational_teams()
     # Contas administrativas são criadas no primeiro login Google verificado,
     # conforme GOOGLE_ADMIN_EMAILS. Não existem senhas locais.
@@ -305,7 +311,7 @@ def registration_json(r):
     area=r.macro_area
     macro=OPERATIONAL_AREAS[area][0] if area in OPERATIONAL_AREAS else area
     return {'id':r.id,'email':r.email,'name':r.name,'area':area,'macro_area':macro,
-            'shift':r.shift,'manager':r.manager,'status':r.status}
+            'shift':r.shift,'manager':r.manager,'requested_role':r.requested_role,'status':r.status}
 
 @app.get('/api/registration/session')
 def registration_session(request: Request, db: Session = Depends(get_db)):
@@ -328,6 +334,7 @@ def registration_session(request: Request, db: Session = Depends(get_db)):
 
 class RegistrationBody(BaseModel):
     name: str = Field(min_length=2,max_length=140)
+    requested_role: str
     area: str
     shift: str
     manager: str = Field(min_length=2,max_length=140)
@@ -335,6 +342,8 @@ class RegistrationBody(BaseModel):
 @app.post('/api/registration')
 def register(body:RegistrationBody,request:Request,db:Session=Depends(get_db)):
     email=registration_identity(request)
+    if body.requested_role not in ('supervisor','lider','prefeito'):
+        raise HTTPException(422,'Selecione Supervisor, Líder ou Prefeito.')
     if body.area not in OPERATIONAL_AREAS or body.shift not in OPERATIONAL_AREAS[body.area][1]:
         raise HTTPException(422,'Selecione uma área e turno válidos.')
     if len(body.name.strip())<2 or len(body.manager.strip())<2:
@@ -348,7 +357,7 @@ def register(body:RegistrationBody,request:Request,db:Session=Depends(get_db)):
         r=Registration(email=email)
         db.add(r)
     r.name=body.name.strip();r.macro_area=body.area
-    r.shift=body.shift;r.manager=body.manager.strip();r.status='pendente'
+    r.shift=body.shift;r.manager=body.manager.strip();r.requested_role=body.requested_role;r.status='pendente'
     try: db.commit()
     except IntegrityError:
         db.rollback();raise HTTPException(409,'Cadastro já enviado. Atualize a página.')
@@ -366,7 +375,7 @@ class ApprovalBody(BaseModel):
 @app.post('/api/registrations/{rid}/approve')
 def approve_registration(rid:int,body:ApprovalBody,db:Session=Depends(get_db),user:User=Depends(current_user)):
     require_admin(user)
-    if body.role not in ('auditor','prefeito','lider'):
+    if body.role not in ('auditor','prefeito','lider','supervisor'):
         raise HTTPException(422,'Selecione um perfil operacional.')
     r=db.get(Registration,rid)
     if not r or r.status!='pendente':
@@ -389,7 +398,7 @@ def approve_registration(rid:int,body:ApprovalBody,db:Session=Depends(get_db),us
     db.add(new_user)
     r.status='aprovado'
     # Preserve existing leadership and prefect assignments.
-    if not t.leader_name:
+    if not t.leader_name and body.role in ('lider','prefeito'):
         t.leader_name=r.name if body.role=='lider' else r.manager
     if body.role=='prefeito' and not t.prefeito_id:
         db.flush()
@@ -468,7 +477,7 @@ class UserBody(BaseModel):
 @app.post('/api/users',status_code=201)
 def create_user(body:UserBody,db:Session=Depends(get_db),user:User=Depends(current_user)):
     require_admin(user)
-    if body.role not in ('admin','auditor','lider','prefeito'):raise HTTPException(422,'Perfil inválido.')
+    if body.role not in ('admin','auditor','lider','prefeito','supervisor'):raise HTTPException(422,'Perfil inválido.')
     if body.macro_area and body.macro_area not in AREAS:raise HTTPException(422,'Macroárea inválida.')
     if body.role!='admin' and not body.macro_area:raise HTTPException(422,'Macroárea obrigatória para este perfil.')
     if body.team_id:

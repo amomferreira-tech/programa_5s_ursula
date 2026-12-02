@@ -132,6 +132,7 @@ class Registration(Base):
     macro_area = Column(String(40), nullable=False)
     shift = Column(String(12), nullable=False)
     manager = Column(String(140), nullable=False)
+    requested_role = Column(String(20), nullable=True)
     status = Column(String(20), nullable=False, default="pendente")
     created_at = Column(DateTime(timezone=True), default=utcnow)
 
