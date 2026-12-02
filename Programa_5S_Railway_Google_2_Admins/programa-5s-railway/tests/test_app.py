@@ -2,6 +2,7 @@
 import io
 import os
 import tempfile
+from datetime import date
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
@@ -67,6 +68,7 @@ def test_google_only_and_two_administrators(monkeypatch):
 
 
 def test_cross_audit_key_question_and_action_flow(monkeypatch):
+    monkeypatch.setattr(main,'local_today',lambda:date(2026,12,2))
     with TestClient(main.app,base_url='https://testserver') as client:
         headers=oauth_login(client,monkeypatch,'amom.ferreira@shopee.com')
         assert client.get('/health').json()['status']=='ok'
@@ -93,6 +95,7 @@ def test_cross_audit_key_question_and_action_flow(monkeypatch):
         invalid=client.post('/api/audits',json=missing_action,headers=auditor)
         assert invalid.status_code==422
         audit=post(client,'/api/audits',doc,auditor)['audit']
+        assert audit['audit_date']=='2026-12-02' and audit['program_week']==49
         assert audit['raw_score']==40 and audit['converted_score']==100
         assert audit['key_question']==4 and audit['zeroed'] and audit['final_score']==0
         assert audit['sync_status']=='pendente'

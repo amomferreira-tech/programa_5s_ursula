@@ -13,7 +13,18 @@ const iconPaths={dashboard:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect
 const icons=Object.fromEntries(Object.entries(iconPaths).map(([id,paths])=>[id,'<svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'+paths+'</svg>']));
 function themeSelect(){const current=document.documentElement.dataset.theme||'light';return '<label class="theme-control"><span>Tema</span><select data-theme-select aria-label="Tema visual">'+[['light','Claro · Shopee'],['dark','Escuro'],['cop','COP']].map(([v,l])=>opt(v,l,current)).join('')+'</select></label>'}
 
-const today=()=>new Date().toLocaleDateString('en-CA');
+// Official operational date: Brazil / São Paulo, regardless of device timezone.
+const today=()=>{
+ const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
+ const get=type=>parts.find(p=>p.type===type).value;
+ return get('year')+'-'+get('month')+'-'+get('day');
+};
+function isoWeek(isoDate){
+ const d=new Date(isoDate+'T00:00:00Z');
+ d.setUTCDate(d.getUTCDate()+4-(d.getUTCDay()||7));
+ const start=new Date(Date.UTC(d.getUTCFullYear(),0,1));
+ return Math.ceil(((d-start)/86400000+1)/7);
+}
 const opt=(v,label,selected)=>`<option value="${esc(v)}" ${selected===v?'selected':''}>${esc(label)}</option>`;
 function toast(message,error=false){const t=$('toast');t.textContent=message;t.className='toast visible'+(error?' error':'');clearTimeout(window.toastTimer);window.toastTimer=setTimeout(()=>t.className='toast',5500)}
 let demoData=null;
@@ -97,17 +108,17 @@ ${grouped.map(g=>`<div class="area-row"><div class="area-icon">${g.area.slice(0,
 <div class="section-grid" style="margin-top:19px"><section class="card"><div class="section-head"><div><h2>Últimas auditorias</h2><p>Acompanhe os resultados das equipes</p></div><button class="text-link" data-nav="audits">Todas →</button></div>${state.audits.length?`<div class="table-wrap"><table class="table"><thead><tr><th>Equipe</th><th>Data</th><th>Tipo</th><th>Nota</th></tr></thead><tbody>${state.audits.slice(0,5).map(a=>`<tr class="clickable" data-audit-detail="${a.id}"><td><strong>${esc(a.team)}</strong><div class="muted tiny">${esc(a.macro_area)} · ${esc(a.shift)}</div></td><td>${when(a.audit_date)}</td><td>${tag(typeNames[a.audit_type]||a.audit_type,'info')}</td><td>${tag(fmt(a.final_score),a.zeroed?'bad':a.final_score>=80?'good':'warn')}</td></tr>`).join('')}</tbody></table></div>`:empty('Nenhuma auditoria ainda','Assim que houver uma auditoria, o histórico aparecerá aqui.')}</section>
 <section class="card"><div class="section-head"><div><h2>Próximas correções</h2><p>Planos de ação em aberto</p></div><button class="text-link" data-nav="actions">Ver ações →</button></div>${pending.length?pending.map(a=>`<div class="area-row"><div class="area-icon" style="background:${a.critical?'#fff1ed':'#f1f5f7'}">${a.critical?'!':'✓'}</div><div style="flex:1"><div class="area-name">${esc(a.team)} · ${esc(a.shift)}</div><div class="area-sub">${esc(a.owner)} · prazo ${when(a.due_date)}</div></div>${tag(a.display_status||a.status,a.critical?'bad':'warn')}</div>`).join(''):empty('Nenhuma ação pendente','Os desvios registrados nas auditorias aparecerão aqui.')}</section></div>`}
 function auditsView(){return `<div class="page-title"><div><h1>Controle de auditorias</h1><p>Histórico completo das avaliações cruzadas e seus resultados.</p></div><button class="btn btn-primary" data-nav="new">＋ Nova auditoria</button></div><section class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Data / semana</th><th>Equipe / turno</th><th>Macroárea</th><th>Auditor(a)</th><th>Tipo</th><th>Nota final</th><th>Planilha</th></tr></thead><tbody>${state.audits.map(a=>`<tr class="clickable" data-audit-detail="${a.id}"><td><strong>${when(a.audit_date)}</strong><div class="tiny muted">W${a.program_week}</div></td><td><strong>${esc(a.team)}</strong><div class="tiny muted">${esc(a.shift)}</div></td><td>${esc(a.macro_area)}</td><td>${esc(a.auditor)}</td><td>${tag(typeNames[a.audit_type]||a.audit_type,'info')}</td><td>${tag(fmt(a.final_score),a.zeroed?'bad':a.final_score>=80?'good':'warn')}</td><td>${tag(a.sync_status,a.sync_status==='sincronizado'?'good':'warn')}</td></tr>`).join('')}</tbody></table></div>${!state.audits.length?empty('Sem auditorias registradas','Clique em Nova auditoria para fazer a primeira avaliação.'):''}</section>`}
-function resetDraft(){state.auditDraft={team_id:'',audit_date:today(),program_week:0,audit_type:'diagnostico',answers:Array.from({length:10},(_,i)=>({number:i+1,score:null,status:null,note:'',evidence:null,plan:{senso:'',critical:false,deviation:'',corrective:'',prevention:'',owner:'',due_date:'',recurrent:false}}))}}
+function resetDraft(){state.auditDraft={team_id:'',audit_date:today(),program_week:isoWeek(today()),audit_type:'diagnostico',answers:Array.from({length:10},(_,i)=>({number:i+1,score:null,status:null,note:'',evidence:null,plan:{senso:'',critical:false,deviation:'',corrective:'',prevention:'',owner:'',due_date:'',recurrent:false}}))}}
 function getDraftTeam(){return state.teams.find(t=>t.id===Number(state.auditDraft.team_id))}
 function draftScore(){const d=state.auditDraft;const team=getDraftTeam();const total=d.answers.reduce((s,a)=>s+(a.score??0),0);const key=team?state.meta.areas[team.macro_area].key:0;const hasAll=d.answers.every(a=>a.status&&a.score!==null);const zeroed=team&&d.answers[key-1].status==='Não OK';return {total,key,converted:total*2.5,final:zeroed?0:total*2.5,hasAll,zeroed}}
-function newAuditView(){const d=state.auditDraft||(()=>{resetDraft();return state.auditDraft})();const team=getDraftTeam(),info=team?state.meta.areas[team.macro_area]:null,score=draftScore();const available=state.teams.filter(t=>t.active&&(state.me.role==='admin'||state.me.macro_area)&&t.macro_area!==state.me.macro_area&&t.id!==state.me.team_id);
+function newAuditView(){const d=state.auditDraft||(()=>{resetDraft();return state.auditDraft})();d.audit_date=today();d.program_week=isoWeek(d.audit_date);const team=getDraftTeam(),info=team?state.meta.areas[team.macro_area]:null,score=draftScore();const available=state.teams.filter(t=>t.active&&(state.me.role==='admin'||state.me.macro_area)&&t.macro_area!==state.me.macro_area&&t.id!==state.me.team_id);
 return `<div class="page-title"><div><h1>Nova auditoria cruzada</h1><p>Avalie as condições reais de trabalho. As respostas são registradas com o auditor logado.</p></div><button class="btn btn-outline" data-reset-draft>Limpar formulário</button></div>
 ${!state.me.macro_area&&state.me.role!=='admin'?`<div class="warning" style="margin-bottom:16px">⚠ Seu usuário ainda não possui macroárea de origem. A coordenação precisa cadastrá-la antes de realizar auditorias.</div>`:''}
 <div class="card" style="margin-bottom:21px"><div class="section-head"><div><h2>01 · Identificação</h2><p>Defina qual equipe e período você está avaliando</p></div>${tag('Auditoria cruzada','info')}</div><div class="field-grid">
 <label class="field"><span>Equipe / turno *</span><select data-draft="team_id"><option value="">Selecione uma equipe</option>${available.map(t=>opt(t.id,`${t.macro_area} · ${t.name} · ${t.shift}`,Number(d.team_id)===t.id?t.id:null)).join('')}</select></label>
 <label class="field"><span>Tipo de auditoria *</span><select data-draft="audit_type">${Object.entries(typeNames).map(([k,v])=>opt(k,v,d.audit_type)).join('')}</select></label>
-<label class="field"><span>Data *</span><input type="date" data-draft="audit_date" value="${esc(d.audit_date)}" /></label>
-<label class="field"><span>Semana *</span><select data-draft="program_week">${Array.from({length:54},(_,i)=>opt(i,`W${i}`,Number(d.program_week))).join('')}</select></label></div>
+<label class="field"><span>Data da auditoria · automática</span><input type="date" value="${esc(d.audit_date)}" readonly aria-label="Data atual da auditoria" /></label>
+<label class="field"><span>Semana atual · automática</span><input type="text" value="W${d.program_week}" readonly aria-label="Semana da auditoria" /></label></div>
 ${team?`<div class="notice" style="margin-top:15px"><strong>${esc(team.macro_area)} · ${esc(team.name)} · ${esc(team.shift)}</strong><div>Liderança: ${esc(team.leader_name||'a definir')} · Prefeito(a): ${esc(team.prefeito_name||'a indicar')}</div><div>Auditor(a): ${esc(state.me.name)} (${esc(state.me.macro_area||'Coordenação')}). Não é permitido auditar a própria macroárea.</div></div>`:''}</div>
 ${team?`<div class="audit-header"><div><div class="caps" style="color:var(--orange)">02 · CHECKLIST DA ÁREA</div><h2 style="font-size:21px;margin:7px 0 3px">${esc(team.macro_area)}</h2><div class="muted small">10 perguntas · 0 a 4 pontos cada · máxima de 40</div></div><div class="score-float"><strong>${fmt(score.final)}</strong><span class="tiny muted"> /100</span><div class="tiny">${score.zeroed?'Cartão zerado':'Nota parcial'}</div></div></div>
 ${d.answers.map(a=>renderQuestion(a,info)).join('')}
@@ -126,7 +137,7 @@ ${notOk?`<div class="plan-box"><h4>Não conformidade · plano de ação pendente
 <label class="inline-check"><input type="checkbox" ${p.critical?'checked':''} data-plan-field="critical" data-num="${a.number}"/> Desvio crítico (segurança)</label>
 </div></div>`:''}</article>`}
 async function submitAudit(){const d=state.auditDraft,team=getDraftTeam();if(!team)return toast('Selecione uma equipe.',true);
-if(!d.audit_date)return toast('Preencha a data da auditoria.',true);
+d.audit_date=today();d.program_week=isoWeek(d.audit_date);
 for(const a of d.answers){if(a.status===null||a.score===null){document.getElementById('question-'+a.number)?.scrollIntoView({behavior:'smooth',block:'center'});return toast(`Responda o status e a nota da pergunta ${a.number}.`,true)}
   if(a.status==='Não OK'){
     const p=a.plan;if(!a.note.trim()&&!a.evidence)return toast(`Registre observação ou foto na pergunta ${a.number}.`,true);
@@ -134,7 +145,7 @@ for(const a of d.answers){if(a.status===null||a.score===null){document.getElemen
   }
 }
 const score=draftScore();if(!window.confirm(`Finalizar a auditoria de ${team.name} / ${team.shift}?\n\nPontuação: ${score.total}/40\nNota convertida: ${score.converted}/100\nNota final: ${score.final}/100${score.zeroed?' (cartão zerado pela pergunta-chave)':''}`))return;
-const payload={team_id:Number(d.team_id),audit_date:d.audit_date,program_week:Number(d.program_week),audit_type:d.audit_type,
+const payload={team_id:Number(d.team_id),audit_type:d.audit_type,
   answers:d.answers.map(a=>({number:a.number,score:a.score,status:a.status,note:a.note,evidence:a.evidence,plan:a.status==='Não OK'?{senso:a.plan.senso,critical:a.plan.critical,deviation:a.plan.deviation}:null}))};
 try{const result=await api('/api/audits',{method:'POST',body:JSON.stringify(payload)});const auditId=result.audit.id;state.auditDraft=null;await load();await detailAudit(auditId);toast(result.sync?.configured?(result.sync.errors?.length?'Auditoria salva; sincronização pendente.':'Auditoria salva e sincronizada com a planilha.'): 'Auditoria salva no banco. Integração com planilha pendente.');}
 catch(e){toast(e.message,true)}}

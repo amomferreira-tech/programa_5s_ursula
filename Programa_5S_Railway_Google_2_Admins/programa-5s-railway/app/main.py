@@ -557,8 +557,9 @@ class AnswerBody(BaseModel):
 
 class AuditBody(BaseModel):
     team_id:int
-    audit_date:date
-    program_week:int=Field(default=0,ge=0,le=53)
+    # Legacy clients may still send these fields; the server determines both.
+    audit_date:Optional[date]=None
+    program_week:Optional[int]=None
     audit_type:str
     answers:list[AnswerBody]
 
@@ -594,7 +595,9 @@ def create_audit(body:AuditBody,db:Session=Depends(get_db),user:User=Depends(cur
     raw=sum(x.score for x in body.answers)
     converted=raw*2.5
     key_ok=qmap[key].status=='OK'
-    a=Audit(audit_date=body.audit_date,program_week=body.program_week,audit_type=body.audit_type,
+    audit_date=local_today()
+    program_week=audit_date.isocalendar().week
+    a=Audit(audit_date=audit_date,program_week=program_week,audit_type=body.audit_type,
             macro_area=team.macro_area,team_id=team.id,auditor_id=user.id,key_question=key,
             key_ok=key_ok,raw_score=raw,converted_score=converted,final_score=converted if key_ok else 0,
             zeroed=not key_ok)
@@ -608,9 +611,9 @@ def create_audit(body:AuditBody,db:Session=Depends(get_db),user:User=Depends(cur
             prior=db.query(Answer).join(Audit,Answer.audit_id==Audit.id).filter(
                 Audit.team_id==team.id,Audit.id!=a.id,Answer.number==answer.number,
                 Answer.text==criterion,Answer.status=='Não OK',
-                Audit.audit_date<=body.audit_date).first()
+                Audit.audit_date<=audit_date).first()
             db.add(Action(audit_id=a.id,number=answer.number,team_id=team.id,
-                          registered_at=body.audit_date,deviation=clean_string(p.deviation or answer.note or criterion,3000),senso=p.senso,
+                          registered_at=audit_date,deviation=clean_string(p.deviation or answer.note or criterion,3000),senso=p.senso,
                           critical=p.critical,corrective='',prevention='',
                           owner=team.leader_name or 'Líder da área a definir',due_date=NO_PLAN_DUE,
                           status='Pendente',recurrent=bool(prior)))

@@ -9,7 +9,7 @@ const Demo5S=(()=>{
  const official=a=>['oficial','cruzada'].includes(a.audit_type);
  const config=[['Inbound','Inbound',['T1','T2','T3']],['Outbound','Outbound',['T1','T2','T3']],...['Esteira A','Esteira B','Esteira C','Termoplástica','Ilha de Tinta'].map(a=>[a,'Processamento',['T1','T2','T3','T5']]),['First Mile','Inbound',['T4']]];
  function generate(meta){
-  const now=new Date();now.setHours(12,0,0,0);const today=iso(now),period=today.slice(0,7);
+  const now=new Date(today()+'T12:00:00');const currentDate=iso(now),period=currentDate.slice(0,7);
   let seed=Date.now()>>>0;const random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296};
   const teams=[],users=[],audits=[],actions=[],registrations=[];
   let id=0;
@@ -34,17 +34,17 @@ const Demo5S=(()=>{
      return {number,text,status:bad?'Não OK':'OK',score:bad?1:random()<(w===0?.48:w===1?.35:.16)?3:4,note:bad?'SIMULAÇÃO — desvio identificado no critério '+number: 'SIMULAÇÃO — condição verificada.',evidence:null};
     });
     const raw_score=answers.reduce((s,a)=>s+a.score,0),key_ok=answers[info.key-1].status==='OK';
-    const audit={id:audit_id,audit_date,program_week:w,audit_type:w===2?'cruzada':'oficial',macro_area:t.macro_area,team_id:t.id,team:t.name,shift:t.shift,auditor:'Auditor Demo '+(1+(i+w)%6),raw_score,converted_score:raw_score*2.5,final_score:key_ok?raw_score*2.5:0,key_question:info.key,key_ok,zeroed:!key_ok,sync_status:'Demonstração',sync_error:null,answers};
+    const audit={id:audit_id,audit_date,program_week:isoWeek(audit_date),audit_type:w===2?'cruzada':'oficial',macro_area:t.macro_area,team_id:t.id,team:t.name,shift:t.shift,auditor:'Auditor Demo '+(1+(i+w)%6),raw_score,converted_score:raw_score*2.5,final_score:key_ok?raw_score*2.5:0,key_question:info.key,key_ok,zeroed:!key_ok,sync_status:'Demonstração',sync_error:null,answers};
     audits.push(audit);
     for(const ans of answers.filter(a=>a.status==='Não OK')){
      // Recent findings show pending/ongoing; older ones showcase actual completion and recurrence.
      let kind=w===4?(i%2===0?0:1):w===3?(i%2===0?2:3):w===2?3:(i%2===0?4:3);
      const due=kind===0?null:iso(kind===1?dateAdd(now,7):dateAdd(d,3));
      let completed=kind===3?iso(dateAdd(d,2)):kind===4?iso(dateAdd(d,5)):null;
-     if(completed&&completed>today){kind=1;completed=null}
+     if(completed&&completed>currentDate){kind=1;completed=null}
      const dueDate=kind===1?iso(dateAdd(now,7)):due;
      const status=completed?'Concluída':kind===0?'Pendente':'Em andamento';
-     const display_status=completed?(completed<=dueDate?statuses[3]:statuses[4]):!dueDate?statuses[0]:dueDate<today?statuses[2]:statuses[1];
+     const display_status=completed?(completed<=dueDate?statuses[3]:statuses[4]):!dueDate?statuses[0]:dueDate<currentDate?statuses[2]:statuses[1];
      actions.push({id:500001+actions.length,audit_id,number:ans.number,team_id:t.id,team:t.name,shift:t.shift,macro_area:t.macro_area,registered_at:audit_date,deviation:'SIMULAÇÃO — não conformidade no critério '+ans.number,senso:meta.sensos[(i+ans.number)%meta.sensos.length],critical:ans.number===info.key,corrective:kind===0?'':'Reorganizar o posto, corrigir o desvio e validar o padrão com a equipe.',prevention:kind===0?'':'Reforçar orientação no início do turno e verificar o padrão diariamente.',owner:t.leader_name,due_date:dueDate,status,display_status,completed_at:completed,completion_evidence:null,criterion:ans.text,sync_status:'Demonstração',sync_error:null});
     }
    }
