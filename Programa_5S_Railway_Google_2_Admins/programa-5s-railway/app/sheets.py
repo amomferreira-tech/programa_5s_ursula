@@ -8,7 +8,7 @@ from datetime import datetime, date
 from urllib.parse import quote
 import httpx
 from sqlalchemy.orm import Session
-from .models import Audit, Action, RankingSync, Team, utcnow
+from .models import Audit, Action, RankingSync, Team, utcnow, plan_due, action_display_status
 from .ranking import rankings
 
 SPREADSHEET_ID = os.getenv('GOOGLE_SPREADSHEET_ID', '1MNQjqSDrCFxvznAVWt2whnlDIUEfUO63oRM1LGpRnwQ')
@@ -75,13 +75,13 @@ def audit_row(db: Session, audit: Audit, token):
     target=audit.sheet_row or locate_exact(tab,'L2:L10000',link,token)
     if target is None: target=first_empty_in_a(tab,token)
     related = db.query(Action).filter(Action.audit_id == audit.id).order_by(Action.id).all()
-    action = related[0] if related else None
+    action = next((a for a in related if a.status!='Concluída'),related[0] if related else None)
     date_text=audit.audit_date.isoformat()
     values=[date_text,f'W{audit.program_week}',audit.macro_area,f'{team.name} / {team.shift}',audit.auditor.name,
             audit.key_question,'OK' if audit.key_ok else 'Não OK',audit.raw_score,
             float(audit.converted_score),float(audit.final_score),'Sim' if audit.zeroed else 'Não',link,
-            'Sim' if related else 'Não',action.owner if action else '',action.due_date.isoformat() if action else '',
-            action.status if action else '']
+            'Sim' if related else 'Não',(team.leader_name or action.owner) if action else '',plan_due(action).isoformat() if action and plan_due(action) else '',
+            action_display_status(action) if action else '']
     write_row(tab,target,values,token)
     audit.sheet_row=target
     audit.sync_status='sincronizado';audit.sync_error=None
@@ -93,8 +93,8 @@ def action_row(action: Action, token):
     if target is None: target=first_empty_in_a(tab,token)
     values=[action.id,action.registered_at.isoformat(),action.team.macro_area,
             f'{action.team.name} / {action.team.shift}',action.deviation,action.senso,action.number,
-            'Sim' if action.critical else 'Não',action.corrective,action.prevention,action.owner,
-            action.due_date.isoformat(),action.status,
+            'Sim' if action.critical else 'Não',action.corrective,action.prevention,action.team.leader_name or action.owner,
+            plan_due(action).isoformat() if plan_due(action) else '',action_display_status(action),
             action.completed_at.isoformat() if action.completed_at else '',
             action.completion_evidence or '', 'Sim' if action.recurrent else 'Não']
     write_row(tab,target,values,token)

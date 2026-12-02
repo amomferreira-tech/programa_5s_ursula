@@ -37,7 +37,7 @@ def rankings(db: Session, period: str):
             baseline = float(max(reference,key=lambda a:(a.audit_date,a.id)).final_score)
         else: baseline = None
         all_actions = [a for a in actions if a.team_id == team.id]
-        due = [a for a in all_actions if start <= a.due_date < stop]
+        due = [a for a in all_actions if a.due_date and start <= a.due_date < stop]
         timely = sum(1 for a in due if a.completed_at and a.completed_at <= a.due_date)
         on_time = round(100*timely/len(due),2) if due else None
         critical_pending = any(a.critical and a.status != "Concluída" for a in all_actions)

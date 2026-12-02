@@ -1,4 +1,5 @@
-from datetime import datetime, timezone
+from datetime import datetime, timezone, date
+from zoneinfo import ZoneInfo
 from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, create_engine, UniqueConstraint
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -133,3 +134,20 @@ class Registration(Base):
     manager = Column(String(140), nullable=False)
     status = Column(String(20), nullable=False, default="pendente")
     created_at = Column(DateTime(timezone=True), default=utcnow)
+
+
+# Existing databases have a NOT NULL due_date. Pending plans use a sentinel
+# internally; it is never exposed to the interface, Sheets or ranking.
+NO_PLAN_DUE = date(9999, 12, 31)
+
+def plan_due(a):
+    return None if a.due_date == NO_PLAN_DUE else a.due_date
+
+def action_display_status(a, today=None):
+    today = today or datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+    due = plan_due(a)
+    if a.status == 'Concluída':
+        return 'Concluída com atraso' if due and a.completed_at and a.completed_at > due else 'Concluída no prazo'
+    if not due or not a.corrective.strip():
+        return 'Plano de ação pendente'
+    return 'Atrasada' if due < today else 'Em andamento'

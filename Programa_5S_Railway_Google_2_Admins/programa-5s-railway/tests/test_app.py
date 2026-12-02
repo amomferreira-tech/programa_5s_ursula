@@ -57,7 +57,11 @@ def test_google_only_and_two_administrators(monkeypatch):
             user=client.get('/api/me').json()['user']
             assert user['email']==email and user['role']=='admin'
         # Fora da lista não ganha cadastro automaticamente
-        oauth_login(client,monkeypatch,'desconhecido@shopee.com',expect_status=403)
+        monkeypatch.setattr(main,'fetch_google_claims',lambda code:{'email':'desconhecido@shopee.com','email_verified':True,'name':'Novo'})
+        start=client.get('/auth/google/start',follow_redirects=False)
+        state=parse_qs(urlparse(start.headers['location']).query)['state'][0]
+        assert client.get('/auth/google/callback',params={'code':'mock','state':state},follow_redirects=False).status_code==302
+        assert client.get('/api/registration/session').json()['pending_login']
         # Conta Google de outro domínio é bloqueada
         oauth_login(client,monkeypatch,'outro@gmail.com',expect_status=403)
 
@@ -67,12 +71,12 @@ def test_cross_audit_key_question_and_action_flow(monkeypatch):
         headers=oauth_login(client,monkeypatch,'amom.ferreira@shopee.com')
         assert client.get('/health').json()['status']=='ok'
         inbound=post(client,'/api/teams',{'name':'Line Haul','macro_area':'Inbound','shift':'T1','leader_name':'Líder A'},headers)
-        processing=post(client,'/api/teams',{'name':'Esteira A','macro_area':'Processamento','shift':'T2','leader_name':'Líder B'},headers)
+        processing=next(t for t in client.get('/api/teams').json() if t['name']=='Esteira A' and t['shift']=='T2')
         outbound=post(client,'/api/teams',{'name':'Stage Out','macro_area':'Outbound','shift':'T3','leader_name':'Líder C'},headers)
         post(client,'/api/users',{'name':'Auditor Processamento','email':'auditor@shopee.com',
                                   'role':'auditor','macro_area':'Processamento'},headers)
         post(client,'/api/users',{'name':'Líder Inbound','email':'lider@shopee.com',
-                                  'role':'lider','macro_area':'Inbound'},headers)
+                                  'role':'lider','macro_area':'Inbound','team_id':inbound['id']},headers)
         client.post('/api/logout',headers=headers)
         auditor=oauth_login(client,monkeypatch,'auditor@shopee.com')
         answers=[{'number':i,'score':4,'status':'OK','note':'','evidence':None} for i in range(1,11)]
@@ -94,7 +98,11 @@ def test_cross_audit_key_question_and_action_flow(monkeypatch):
         assert audit['sync_status']=='pendente'
         actions=client.get('/api/actions').json()
         assert len(actions)==1 and actions[0]['critical']
+        assert actions[0]['display_status']=='Plano de ação pendente' and actions[0]['due_date'] is None
+        assert not actions[0]['corrective'] and actions[0]['occurrences']==1
         leader=oauth_login(client,monkeypatch,'lider@shopee.com')
+        planned=client.patch('/api/actions/'+str(actions[0]['id']),json={'status':'Em andamento','corrective':'Corrigir direcionamento','due_date':main.local_today().isoformat()},headers=leader)
+        assert planned.status_code==200,planned.text
         no_photo=client.patch('/api/actions/'+str(actions[0]['id']),json={'status':'Concluída'},headers=leader)
         assert no_photo.status_code==422
         img=Image.new('RGB',(120,80),color='orange');buf=io.BytesIO();img.save(buf,format='PNG')

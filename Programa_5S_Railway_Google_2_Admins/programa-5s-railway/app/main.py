@@ -25,7 +25,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from PIL import Image, UnidentifiedImageError
 
 from .checklists import AREAS, AUDIT_TYPES, SENSOS, SCORING
-from .models import Base, SessionLocal, User, Team, Audit, Answer, Action, Registration, engine, utcnow
+from .models import Base, SessionLocal, User, Team, Audit, Answer, Action, Registration, engine, utcnow, NO_PLAN_DUE, plan_due, action_display_status
 from .ranking import rankings, month_range
 from .sheets import is_configured, sync_records, sync_ranking
 
@@ -129,14 +129,27 @@ def serialize_audit(a,include_answers=False):
                             'note':x.note,'evidence':x.evidence} for x in a.answers]
     return result
 
-def serialize_action(a):
+def serialize_action(a,db=None):
+    result_status=action_display_status(a)
+    criterion=AREAS[a.team.macro_area]['questions'][a.number-1]
+    result_history=[]
+    if db is not None:
+        history=db.query(Answer,Audit).join(Audit,Answer.audit_id==Audit.id).filter(
+            Audit.team_id==a.team_id,Answer.number==a.number,Answer.text==criterion
+        ).order_by(Audit.audit_date,Audit.id).all()
+        result_history=[{'audit_id':audit.id,'date':to_iso(audit.audit_date),'week':audit.program_week,'status':answer.status} for answer,audit in history]
+    failures=[x for x in result_history if x['status']=='Não OK']
+    after_close=[x for x in failures if a.completed_at and x['date']>a.completed_at.isoformat()]
+    followups=[x for x in result_history if a.completed_at and x['date']>a.completed_at.isoformat()]
+    prior=sum(1 for x in failures if x['audit_id']!=a.audit_id and (x['date'],x['audit_id'])<(a.audit.audit_date.isoformat(),a.audit_id))
+    effectiveness=('Não eficaz' if after_close else 'Sem novo desvio' if followups else 'Aguardando nova auditoria') if a.completed_at else 'Em tratativa'
     return {'id':a.id,'audit_id':a.audit_id,'number':a.number,'team_id':a.team_id,
             'team':a.team.name,'shift':a.team.shift,'macro_area':a.team.macro_area,
             'registered_at':to_iso(a.registered_at),'deviation':a.deviation,'senso':a.senso,
             'critical':a.critical,'corrective':a.corrective,'prevention':a.prevention,
-            'owner':a.owner,'due_date':to_iso(a.due_date),'status':a.status,
+            'owner':a.team.leader_name or a.owner or 'Líder da área a definir','due_date':to_iso(plan_due(a)),'status':a.status,'display_status':result_status,'criterion':criterion,
             'completed_at':to_iso(a.completed_at),'completion_evidence':a.completion_evidence,
-            'recurrent':a.recurrent,'sync_status':a.sync_status,'sync_error':a.sync_error}
+            'recurrent':a.recurrent or prior>0,'occurrences':len(failures),'prior_occurrences':prior,'after_close_failures':len(after_close),'effectiveness':effectiveness,'history':result_history,'sync_status':a.sync_status,'sync_error':a.sync_error}
 
 def google_login_configured():
     return bool(os.getenv('GOOGLE_CLIENT_ID') and os.getenv('GOOGLE_CLIENT_SECRET') and
@@ -501,13 +514,14 @@ def media(name:str,user:User=Depends(current_user)):
     return FileResponse(path,media_type='image/jpeg',headers={'Cache-Control':'private, max-age=600'})
 
 class PlanBody(BaseModel):
+    # Compatibility with old clients: only classification and deviation are used.
     senso:str
     critical:bool=False
-    deviation:str=Field(min_length=3,max_length=3000)
-    corrective:str=Field(min_length=3,max_length=3000)
+    deviation:str=''
+    corrective:str=''
     prevention:str=''
-    owner:str=Field(min_length=2,max_length=140)
-    due_date:date
+    owner:str=''
+    due_date:Optional[date]=None
     recurrent:bool=False
 
 class AnswerBody(BaseModel):
@@ -548,7 +562,7 @@ def create_audit(body:AuditBody,db:Session=Depends(get_db),user:User=Depends(cur
         if answer.status not in ('OK','Não OK'):raise HTTPException(422,f'Pergunta {answer.number}: status inválido')
         validate_evidence_path(answer.evidence)
         if answer.status=='Não OK':
-            if not answer.plan:raise HTTPException(422,f'Pergunta {answer.number}: informe o plano de ação para o desvio.')
+            if not answer.plan:raise HTTPException(422,f'Pergunta {answer.number}: classifique o desvio.')
             if answer.plan.senso not in SENSOS:raise HTTPException(422,f'Pergunta {answer.number}: senso inválido')
             if not answer.note.strip() and not answer.evidence:
                 raise HTTPException(422,f'Pergunta {answer.number}: descreva ou fotografe o desvio.')
@@ -567,10 +581,16 @@ def create_audit(body:AuditBody,db:Session=Depends(get_db),user:User=Depends(cur
                       score=answer.score,status=answer.status,note=clean_string(answer.note,3000),evidence=answer.evidence))
         if answer.status=='Não OK':
             p=answer.plan
+            criterion=AREAS[team.macro_area]['questions'][answer.number-1]
+            prior=db.query(Answer).join(Audit,Answer.audit_id==Audit.id).filter(
+                Audit.team_id==team.id,Audit.id!=a.id,Answer.number==answer.number,
+                Answer.text==criterion,Answer.status=='Não OK',
+                Audit.audit_date<=body.audit_date).first()
             db.add(Action(audit_id=a.id,number=answer.number,team_id=team.id,
-                          registered_at=body.audit_date,deviation=p.deviation.strip(),senso=p.senso,
-                          critical=p.critical,corrective=p.corrective.strip(),prevention=p.prevention.strip(),
-                          owner=p.owner.strip(),due_date=p.due_date,recurrent=p.recurrent))
+                          registered_at=body.audit_date,deviation=clean_string(p.deviation or answer.note or criterion,3000),senso=p.senso,
+                          critical=p.critical,corrective='',prevention='',
+                          owner=team.leader_name or 'Líder da área a definir',due_date=NO_PLAN_DUE,
+                          status='Pendente',recurrent=bool(prior)))
     db.commit()
     a=db.get(Audit,a.id)
     sync=sync_records(db,audits=[a],actions=db.query(Action).filter_by(audit_id=a.id).all())
@@ -586,39 +606,55 @@ def get_audit(aid:int,db:Session=Depends(get_db),user:User=Depends(current_user)
     obj=db.get(Audit,aid)
     if not obj:raise HTTPException(404,'Auditoria não encontrada')
     result=serialize_audit(obj,True)
-    result['actions']=[serialize_action(a) for a in db.query(Action).filter_by(audit_id=aid).order_by(Action.number).all()]
+    result['actions']=[serialize_action(a,db) for a in db.query(Action).filter_by(audit_id=aid).order_by(Action.number).all()]
     return result
 
 @app.get('/api/actions')
 def actions(db:Session=Depends(get_db),user:User=Depends(current_user)):
-    return [serialize_action(a) for a in db.query(Action).order_by(Action.due_date,Action.id).limit(500).all()]
+    return [serialize_action(a,db) for a in db.query(Action).order_by(Action.due_date,Action.id).limit(500).all()]
 
 class ActionUpdate(BaseModel):
     status:str
     completion_evidence:Optional[str]=None
     prevention:Optional[str]=None
+    corrective:Optional[str]=Field(default=None,max_length=3000)
+    due_date:Optional[date]=None
 
 @app.patch('/api/actions/{aid}')
 def update_action(aid:int,body:ActionUpdate,db:Session=Depends(get_db),user:User=Depends(current_user)):
     a=db.get(Action,aid)
     if not a:raise HTTPException(404,'Ação não encontrada')
-    if user.role!='admin' and not (user.macro_area==a.team.macro_area and user.role in ('lider','prefeito')):
-        raise HTTPException(403,'Somente a coordenação ou a liderança/prefeito da macroárea pode atualizar esta ação.')
-    if body.status not in ('Pendente','Em andamento','Concluída'):
+    if user.role!='admin' and not (user.role=='lider' and user.team_id==a.team_id):
+        raise HTTPException(403,'Somente o líder vinculado à equipe ou a coordenação pode atualizar esta ação.')
+    if a.status=='Concluída':
+        raise HTTPException(409,'Ação concluída; histórico preservado.')
+    if body.status not in ('Em andamento','Concluída'):
         raise HTTPException(422,'Status inválido')
-    if body.completion_evidence: a.completion_evidence=validate_evidence_path(body.completion_evidence)
+    due=plan_due(a)
+    if body.due_date and due and body.due_date!=due:
+        raise HTTPException(422,'O prazo original não pode ser alterado.')
+    if not due:
+        if not body.due_date or body.due_date<local_today() or body.due_date==NO_PLAN_DUE:
+            raise HTTPException(422,'Informe um prazo válido, a partir de hoje.')
+        a.due_date=body.due_date
+    if body.corrective is not None:
+        a.corrective=clean_string(body.corrective,3000)
+    if len(a.corrective.strip())<3:
+        raise HTTPException(422,'Informe a ação corretiva.')
     if body.prevention is not None:a.prevention=clean_string(body.prevention,3000)
-    a.status=body.status
+    if body.completion_evidence:a.completion_evidence=validate_evidence_path(body.completion_evidence)
     if body.status=='Concluída':
         if not a.completion_evidence:raise HTTPException(422,'Anexe foto de conclusão antes de concluir a ação.')
         a.completed_at=local_today()
     else:a.completed_at=None
+    a.status=body.status
+    a.owner=a.team.leader_name or (user.name if user.role=='lider' else a.owner)
     a.sync_status='pendente';db.commit()
     sync=sync_records(db,audits=[],actions=[a])
     # Refresh linked audit summary, when available (action status).
     linked=db.get(Audit,a.audit_id)
     if linked: linked.sync_status='pendente';db.commit();sync_records(db,audits=[linked],actions=[])
-    return {'action':serialize_action(a),'sync':sync}
+    return {'action':serialize_action(a,db),'sync':sync}
 
 @app.get('/api/ranking')
 def get_ranking(period:Optional[str]=None,db:Session=Depends(get_db),user:User=Depends(current_user)):
@@ -636,6 +672,7 @@ def dashboard(db:Session=Depends(get_db),user:User=Depends(current_user)):
             'zeroed':sum(a.zeroed for a in official),
             'pending_actions':sum(a.status!='Concluída' for a in all_actions),
             'critical_pending':sum(a.critical and a.status!='Concluída' for a in all_actions),
+            'action_counts':{status:sum(action_display_status(a)==status for a in all_actions) for status in ('Plano de ação pendente','Em andamento','Atrasada','Concluída no prazo','Concluída com atraso')},
             'sheets_configured':is_configured(),
             'sheets_pending':sum(a.sync_status!='sincronizado' for a in all_audits)+sum(a.sync_status!='sincronizado' for a in all_actions)}
 
