@@ -77,7 +77,7 @@ def audit_row(db: Session, audit: Audit, token):
     related = db.query(Action).filter(Action.audit_id == audit.id).order_by(Action.id).all()
     action = related[0] if related else None
     date_text=audit.audit_date.isoformat()
-    values=[date_text,audit.program_week,audit.macro_area,f'{team.name} / {team.shift}',audit.auditor.name,
+    values=[date_text,f'W{audit.program_week}',audit.macro_area,f'{team.name} / {team.shift}',audit.auditor.name,
             audit.key_question,'OK' if audit.key_ok else 'Não OK',audit.raw_score,
             float(audit.converted_score),float(audit.final_score),'Sim' if audit.zeroed else 'Não',link,
             'Sim' if related else 'Não',action.owner if action else '',action.due_date.isoformat() if action else '',

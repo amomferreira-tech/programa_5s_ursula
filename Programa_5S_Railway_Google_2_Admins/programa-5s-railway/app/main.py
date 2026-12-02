@@ -39,9 +39,36 @@ UPLOAD_DIR = Path(os.getenv('UPLOAD_DIR','/data/uploads')).resolve()
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 app.mount('/static', StaticFiles(directory=str(BASE_DIR/'static')), name='static')
 
+OPERATIONAL_AREAS = {
+    'Inbound': ('Inbound', ('T1','T2','T3')),
+    'Outbound': ('Outbound', ('T1','T2','T3')),
+    'Esteira A': ('Processamento', ('T1','T2','T3','T5')),
+    'Esteira B': ('Processamento', ('T1','T2','T3','T5')),
+    'Esteira C': ('Processamento', ('T1','T2','T3','T5')),
+    'Termoplástica': ('Processamento', ('T1','T2','T3','T5')),
+    'Ilha de Tinta': ('Processamento', ('T1','T2','T3','T5')),
+    'First Mile': ('Inbound', ('T4',)),
+}
+
+def seed_operational_teams():
+    with SessionLocal() as db:
+        for area,(macro,shifts) in OPERATIONAL_AREAS.items():
+            for shift in shifts:
+                if db.query(Team).filter_by(name=area,macro_area=macro,shift=shift).first():
+                    continue
+                try:
+                    with db.begin_nested():
+                        db.add(Team(name=area,macro_area=macro,shift=shift,leader_name='',active=True))
+                        db.flush()
+                except IntegrityError:
+                    # Another worker may have created the same team.
+                    pass
+        db.commit()
+
 @app.on_event('startup')
 def initialize():
     Base.metadata.create_all(bind=engine)
+    seed_operational_teams()
     # Contas administrativas são criadas no primeiro login Google verificado,
     # conforme GOOGLE_ADMIN_EMAILS. Não existem senhas locais.
 
@@ -249,7 +276,11 @@ def registration_identity(request: Request):
     return email
 
 def registration_json(r):
-    return {'id':r.id,'email':r.email,'name':r.name,'macro_area':r.macro_area,
+    # The existing registration column stores the selected operational area.
+    # Older rows used a macroarea and are retained for coordinator review.
+    area=r.macro_area
+    macro=OPERATIONAL_AREAS[area][0] if area in OPERATIONAL_AREAS else area
+    return {'id':r.id,'email':r.email,'name':r.name,'area':area,'macro_area':macro,
             'shift':r.shift,'manager':r.manager,'status':r.status}
 
 @app.get('/api/registration/session')
@@ -265,19 +296,20 @@ def registration_session(request: Request, db: Session = Depends(get_db)):
         return {'pending_login':False}
     r = db.query(Registration).filter_by(email=email).first()
     return {'pending_login':True,'email':email,'name':request.session.get('registration_name',''),
-            'csrf':request.session.get('csrf'),'registration':registration_json(r) if r else None}
+            'csrf':request.session.get('csrf'),'registration':registration_json(r) if r else None,
+            'operational_areas':{name:list(shifts) for name,(_,shifts) in OPERATIONAL_AREAS.items()}}
 
 class RegistrationBody(BaseModel):
     name: str = Field(min_length=2,max_length=140)
-    macro_area: str
+    area: str
     shift: str
     manager: str = Field(min_length=2,max_length=140)
 
 @app.post('/api/registration')
 def register(body:RegistrationBody,request:Request,db:Session=Depends(get_db)):
     email=registration_identity(request)
-    if body.macro_area not in AREAS or body.shift not in ('T1','T2','T3','T5'):
-        raise HTTPException(422,'Selecione uma macroárea e turno válidos.')
+    if body.area not in OPERATIONAL_AREAS or body.shift not in OPERATIONAL_AREAS[body.area][1]:
+        raise HTTPException(422,'Selecione uma área e turno válidos.')
     if len(body.name.strip())<2 or len(body.manager.strip())<2:
         raise HTTPException(422,'Informe nome e gestor.')
     if db.query(User).filter_by(email=email).first():
@@ -288,7 +320,7 @@ def register(body:RegistrationBody,request:Request,db:Session=Depends(get_db)):
     if not r:
         r=Registration(email=email)
         db.add(r)
-    r.name=body.name.strip();r.macro_area=body.macro_area
+    r.name=body.name.strip();r.macro_area=body.area
     r.shift=body.shift;r.manager=body.manager.strip();r.status='pendente'
     try: db.commit()
     except IntegrityError:
@@ -312,15 +344,29 @@ def approve_registration(rid:int,body:ApprovalBody,db:Session=Depends(get_db),us
     r=db.get(Registration,rid)
     if not r or r.status!='pendente':
         raise HTTPException(404,'Solicitação pendente não encontrada.')
-    if body.team_id:
-        t=db.get(Team,body.team_id)
-        if not t or not t.active or t.macro_area!=r.macro_area or t.shift!=r.shift:
+    area=r.macro_area
+    if area in OPERATIONAL_AREAS:
+        macro=OPERATIONAL_AREAS[area][0]
+        t=db.query(Team).filter_by(name=area,macro_area=macro,shift=r.shift,active=True).first()
+        if not t or (body.team_id and body.team_id!=t.id):
             raise HTTPException(422,'Equipe incompatível com a área e o turno.')
+    else:
+        # Legacy macroarea-only requests require coordinator team selection.
+        t=db.get(Team,body.team_id) if body.team_id else None
+        if not t or not t.active or t.macro_area!=area or t.shift!=r.shift:
+            raise HTTPException(422,'Selecione a equipe correspondente ao cadastro anterior.')
     if db.query(User).filter_by(email=r.email).first():
         raise HTTPException(409,'Já existe usuário com este e-mail.')
-    db.add(User(name=r.name,email=r.email,password_hash='google_oauth_only',
-                role=body.role,macro_area=r.macro_area,team_id=body.team_id,active=True))
+    new_user=User(name=r.name,email=r.email,password_hash='google_oauth_only',
+                role=body.role,macro_area=t.macro_area,team_id=t.id,active=True)
+    db.add(new_user)
     r.status='aprovado'
+    # Preserve existing leadership and prefect assignments.
+    if not t.leader_name:
+        t.leader_name=r.name if body.role=='lider' else r.manager
+    if body.role=='prefeito' and not t.prefeito_id:
+        db.flush()
+        t.prefeito_id=new_user.id
     try:db.commit()
     except IntegrityError:
         db.rollback();raise HTTPException(409,'Solicitação já processada.')
@@ -354,7 +400,7 @@ class TeamBody(BaseModel):
 
 def check_team_payload(payload:TeamBody,db):
     if payload.macro_area not in AREAS: raise HTTPException(422,'Macroárea inválida.')
-    if payload.shift not in ('T1','T2','T3','T5','Outro'): raise HTTPException(422,'Turno inválido para esta implantação.')
+    if payload.shift not in ('T1','T2','T3','T4','T5','Outro'): raise HTTPException(422,'Turno inválido.')
     if payload.prefeito_id:
         prefeito=db.get(User,payload.prefeito_id)
         if not prefeito or prefeito.role!='prefeito' or prefeito.macro_area!=payload.macro_area:
@@ -475,7 +521,7 @@ class AnswerBody(BaseModel):
 class AuditBody(BaseModel):
     team_id:int
     audit_date:date
-    program_week:int=Field(ge=1,le=12)
+    program_week:int=Field(default=0,ge=0,le=53)
     audit_type:str
     answers:list[AnswerBody]
 
@@ -591,13 +637,7 @@ def dashboard(db:Session=Depends(get_db),user:User=Depends(current_user)):
             'pending_actions':sum(a.status!='Concluída' for a in all_actions),
             'critical_pending':sum(a.critical and a.status!='Concluída' for a in all_actions),
             'sheets_configured':is_configured(),
-            'sheets_pending':sum(a.sync_status!='sincronizado' for a in all_audits)+sum(a.sync_status!='sincronizado' for a in all_actions),
-            'week_schedule':[
-                {'weeks':'1–2','label':'Diagnóstico','detail':'Auditorias de referência (fora do ranking)'},
-                {'weeks':'3–4','label':'Treinamento','detail':'Prefeitos, padrões e calibração'},
-                {'weeks':'5–8','label':'Oficiais','detail':'1 auditoria por equipe/semana'},
-                {'weeks':'9–12','label':'Cruzadas','detail':'Rodízio, correções e consolidação'},
-            ]}
+            'sheets_pending':sum(a.sync_status!='sincronizado' for a in all_audits)+sum(a.sync_status!='sincronizado' for a in all_actions)}
 
 @app.post('/api/sync')
 def retry_sync(db:Session=Depends(get_db),user:User=Depends(current_user)):
