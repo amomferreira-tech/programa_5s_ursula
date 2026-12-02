@@ -81,3 +81,11 @@ html[data-theme=dark] .area-icon[style],html[data-theme=cop] .area-icon[style]{b
 }
 @media(max-width:570px){.grid-kpi{gap:10px}.kpi{padding:14px}.kpi strong{font-size:25px}.kpi-label{font-size:10px}.hero h1{font-size:21px}.hero-action{margin-top:15px}.card{padding:16px}.page-title h1{font-size:21px}.online-pill{font-size:10px;padding:6px 8px}.login-form-wrap{padding:90px 22px 30px}.login-form .field :is(input,select,textarea){font-size:16px}.question{padding:16px}.btn{min-height:44px}.table{min-width:620px}.toast{bottom:82px;left:14px;right:14px;max-width:none}}
 @media(prefers-reduced-motion:reduce){.sidebar,.btn,.toast{transition:none}}
+
+/* Approved logo concept #3; white backing preserves its original contrast in all themes. */
+.brand-logo-approved{display:block;width:100%;height:auto;max-width:230px;background:#fff;border-radius:9px;padding:5px;object-fit:contain}
+.brand{justify-content:center;padding:8px 3px 20px}
+img.logo-mark,.login-showcase img.logo-mark{object-fit:contain;background:#fff;padding:3px;box-shadow:none}
+.login-form-brand{display:block;width:min(100%,320px);height:auto;background:#fff;border-radius:10px;padding:9px;margin-bottom:22px}
+.login-program-logo{width:min(100%,480px);height:auto;padding:9px;background:#fff;box-sizing:border-box}
+@media(max-width:850px){.brand-logo-approved{max-width:250px}}
