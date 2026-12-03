@@ -97,3 +97,19 @@ img.logo-mark,.login-showcase img.logo-mark{object-fit:contain;background:#fff;p
 .demo-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .demo-banner .btn{white-space:nowrap}
 @media(max-width:700px){.demo-banner{align-items:flex-start;flex-direction:column}.demo-tools{flex-wrap:wrap}.hero-action{flex-shrink:1}}
+
+/* Institutional about page */
+.about-hero{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);align-items:center;gap:26px;padding:28px}
+.about-hero h1{font-size:clamp(25px,3vw,38px);line-height:1.12;letter-spacing:-.04em;margin:9px 0 15px}
+.about-hero p,.about-senso p,.about-step p,.about-person p,.about-footer p,.about-rule{color:var(--muted);line-height:1.65;font-size:13px;margin:8px 0}
+.about-eyebrow{color:var(--accent);font-weight:750}.about-logo{width:100%;height:auto;max-width:480px;background:#fff;border-radius:10px;padding:8px}
+.about-sea{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:18px;font-size:12px;color:var(--muted)}
+.about-section{margin-top:18px}.about-sensos{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}
+.about-senso,.about-person{background:var(--surface-soft);border:1px solid var(--line);border-radius:10px;padding:16px;min-width:0}
+.about-number{width:35px;height:35px;flex:0 0 35px;border-radius:8px;display:grid;place-items:center;background:var(--accent-soft);color:var(--accent);font-size:12px;font-weight:750}
+.about-senso h3,.about-step h3{font-size:14px;margin:10px 0 4px}.about-step{display:flex;gap:12px;padding:13px 0;border-bottom:1px solid var(--line)}.about-step:last-child{border:0}.about-step h3{margin-top:0}
+.about-people{display:grid;grid-template-columns:1fr 1fr;gap:14px}.about-person-top{display:flex;gap:15px;align-items:center;min-width:0}.about-portrait{width:104px;height:104px;flex:0 0 104px;border-radius:16px;object-fit:cover;object-position:center 35%;border:1px solid var(--line)}
+.about-placeholder{display:grid;place-items:center;background:var(--accent-soft);color:var(--accent);font-size:28px;font-weight:750}.about-person h3{font-size:20px;margin:5px 0 2px}.about-role{font-size:13px;color:var(--muted)}.about-person p{margin:15px 0}.about-upload{display:inline-flex;align-items:center;cursor:pointer;position:relative}.about-upload input{position:absolute;width:1px;height:1px;opacity:0}.about-upload:focus-within{outline:2px solid var(--accent)}
+.about-footer{border-left:3px solid var(--accent)}
+@media(max-width:1100px){.about-sensos{grid-template-columns:repeat(3,minmax(0,1fr))}.about-person-top{flex-wrap:wrap}}
+@media(max-width:700px){.about-hero{grid-template-columns:1fr;padding:18px}.about-people{grid-template-columns:1fr}.about-sensos{grid-template-columns:repeat(2,minmax(0,1fr))}.about-portrait{width:88px;height:88px;flex-basis:88px}.about-person-top{flex-wrap:nowrap}}

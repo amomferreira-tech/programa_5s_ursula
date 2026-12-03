@@ -1,6 +1,6 @@
 from datetime import datetime, timezone, date
 from zoneinfo import ZoneInfo
-from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, create_engine, UniqueConstraint
+from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Integer, LargeBinary, Numeric, String, Text, create_engine, UniqueConstraint
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 from sqlalchemy.pool import StaticPool
 import os
@@ -152,3 +152,11 @@ def action_display_status(a, today=None):
     if not due or not a.corrective.strip():
         return 'Plano de ação pendente'
     return 'Atrasada' if due < today else 'Em andamento'
+
+
+class ProgramPortrait(Base):
+    """Small portraits in the authenticated app, never in public static assets."""
+    __tablename__ = "program_portraits"
+    person = Column(String(20), primary_key=True)
+    content = Column(LargeBinary, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

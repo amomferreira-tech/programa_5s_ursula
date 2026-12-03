@@ -15,7 +15,7 @@ from urllib.parse import urlencode, quote
 import httpx
 
 from fastapi import FastAPI, Depends, HTTPException, Request, UploadFile, File
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import text, inspect
@@ -25,7 +25,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from PIL import Image, UnidentifiedImageError
 
 from .checklists import AREAS, AUDIT_TYPES, SENSOS, SCORING
-from .models import Base, SessionLocal, User, Team, Audit, Answer, Action, Registration, engine, utcnow, NO_PLAN_DUE, plan_due, action_display_status
+from .models import Base, SessionLocal, User, Team, Audit, Answer, Action, Registration, ProgramPortrait, engine, utcnow, NO_PLAN_DUE, plan_due, action_display_status
 from .ranking import rankings, month_range
 from .sheets import is_configured, sync_records, sync_ranking
 
@@ -448,6 +448,46 @@ def reject_registration(rid:int,db:Session=Depends(get_db),user:User=Depends(cur
         raise HTTPException(403,'Solicitação fora da sua hierarquia, área ou turno.')
     r.status='recusado';db.commit()
     return {'ok':True}
+
+# Portraits are stored separately from audit evidence and require a valid session.
+PROGRAM_PEOPLE = frozenset({'ursula','amom'})
+
+@app.get('/api/about')
+def about_metadata(db:Session=Depends(get_db),user:User=Depends(current_user)):
+    return {'portraits':{p.person:to_iso(p.updated_at) for p in db.query(ProgramPortrait).all()}}
+
+@app.get('/api/about/portrait/{person}')
+def about_portrait(person:str,db:Session=Depends(get_db),user:User=Depends(current_user)):
+    if person not in PROGRAM_PEOPLE:raise HTTPException(404)
+    row=db.get(ProgramPortrait,person)
+    if not row:raise HTTPException(404)
+    return Response(content=row.content,media_type='image/jpeg',headers={'Cache-Control':'private, no-store'})
+
+@app.post('/api/about/portrait/{person}')
+async def set_about_portrait(person:str,file:UploadFile=File(...),db:Session=Depends(get_db),user:User=Depends(current_user)):
+    require_admin(user)
+    if person not in PROGRAM_PEOPLE:raise HTTPException(404)
+    if file.content_type not in {'image/jpeg','image/png','image/webp'}:raise HTTPException(422,'Envie uma foto JPG, PNG ou WebP.')
+    raw=await file.read(8*1024*1024+1)
+    if len(raw)>8*1024*1024:raise HTTPException(413,'Foto acima de 8 MB.')
+    try:
+        from PIL import ImageOps
+        with Image.open(io.BytesIO(raw)) as img:
+            if img.width*img.height>25_000_000:raise ValueError('Imagem muito grande')
+            portrait=ImageOps.exif_transpose(img).convert('RGB')
+            portrait.thumbnail((640,640))
+            out=io.BytesIO()
+            portrait.save(out,format='JPEG',quality=88,optimize=True)
+    except (UnidentifiedImageError,ValueError,OSError,Image.DecompressionBombError):
+        raise HTTPException(422,'Imagem inválida.')
+    row=db.get(ProgramPortrait,person)
+    if not row:
+        row=ProgramPortrait(person=person,content=out.getvalue())
+        db.add(row)
+    else:row.content=out.getvalue()
+    row.updated_at=utcnow()
+    db.commit()
+    return {'ok':True,'version':to_iso(row.updated_at)}
 
 @app.get('/api/meta')
 def meta(user:User=Depends(current_user)):
