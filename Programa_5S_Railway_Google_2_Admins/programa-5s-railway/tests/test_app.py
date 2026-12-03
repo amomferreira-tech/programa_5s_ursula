@@ -94,6 +94,12 @@ def test_cross_audit_key_question_and_action_flow(monkeypatch):
         missing_action['answers'][3].pop('plan',None)
         invalid=client.post('/api/audits',json=missing_action,headers=auditor)
         assert invalid.status_code==422
+        missing_photo=client.post('/api/audits',json=doc,headers=auditor)
+        assert missing_photo.status_code==422 and 'foto obrigatória' in missing_photo.json()['detail']
+        img=Image.new('RGB',(120,80),color='orange');buf=io.BytesIO();img.save(buf,format='PNG')
+        photo=client.post('/api/upload',files={'file':('desvio.png',buf.getvalue(),'image/png')},headers=auditor)
+        assert photo.status_code==201,photo.text
+        doc['answers'][3]['evidence']=photo.json()['path']
         audit=post(client,'/api/audits',doc,auditor)['audit']
         assert audit['audit_date']=='2026-12-02' and audit['program_week']==49
         assert audit['raw_score']==40 and audit['converted_score']==100
@@ -158,3 +164,41 @@ def test_external_google_registration(monkeypatch):
         assert result['status']=='pendente'
         assert result['requested_role']=='supervisor'
         assert client.get('/api/me').status_code==401
+
+
+def test_hierarchical_approval(monkeypatch):
+    from app.models import User, Team, Registration, SessionLocal
+    with TestClient(main.app,base_url='https://testserver') as client:
+        with SessionLocal() as db:
+            a=db.query(Team).filter_by(name='Esteira A',shift='T1').one()
+            b=db.query(Team).filter_by(name='Esteira B',shift='T1').one()
+            c=db.query(Team).filter_by(name='Esteira A',shift='T2').one()
+            for role,t in [('supervisor',a),('lider',a),('prefeito',a)]:
+                db.add(User(name='Teste '+role,email='hier-'+role+'@shopee.com',password_hash='google_oauth_only',role=role,macro_area=t.macro_area,team_id=t.id,active=True))
+            rows=[]
+            for k,role,t in [('s','supervisor',a),('l','lider',b),('p','prefeito',a),('o','prefeito',c),('q','prefeito',b)]:
+                r=Registration(email='hier-request-'+k+'@shopee.com',name='Teste '+k,macro_area=t.name,shift=t.shift,manager='Teste gestor',requested_role=role,status='pendente')
+                db.add(r);rows.append(r)
+            db.commit()
+            ids={k:r.id for k,r in zip(['s','l','p','o','q'],rows)}
+            team_a,team_b,team_c=a.id,b.id,c.id
+        def approve(k,role,team,headers):
+            return client.post('/api/registrations/'+str(ids[k])+'/approve',json={'role':role,'team_id':team},headers=headers)
+        def visible():
+            return {r['id'] for r in client.get('/api/registrations').json() if r['status']=='pendente'}
+        h=oauth_login(client,monkeypatch,'hier-supervisor@shopee.com')
+        assert ids['l'] in visible() and ids['p'] in visible() and ids['s'] not in visible() and ids['o'] not in visible()
+        assert approve('s','supervisor',team_a,h).status_code==403
+        assert approve('o','prefeito',team_c,h).status_code==403
+        assert approve('l','lider',team_b,h).status_code==200
+        h=oauth_login(client,monkeypatch,'hier-lider@shopee.com')
+        assert ids['p'] in visible() and ids['q'] not in visible()
+        assert approve('q','prefeito',team_b,h).status_code==403
+        assert approve('p','lider',team_a,h).status_code==403
+        assert approve('p','prefeito',team_a,h).status_code==200
+        h=oauth_login(client,monkeypatch,'hier-prefeito@shopee.com')
+        assert client.get('/api/registrations').status_code==403
+        assert approve('q','prefeito',team_b,h).status_code==403
+        h=oauth_login(client,monkeypatch,'amom.ferreira@shopee.com')
+        assert approve('s','supervisor',team_a,h).status_code==200
+        assert approve('o','prefeito',team_c,h).status_code==200

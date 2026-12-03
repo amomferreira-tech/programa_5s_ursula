@@ -363,10 +363,44 @@ def register(body:RegistrationBody,request:Request,db:Session=Depends(get_db)):
         db.rollback();raise HTTPException(409,'Cadastro já enviado. Atualize a página.')
     return registration_json(r)
 
+APPROVAL_ROLES = {
+    'admin': ('supervisor','lider','prefeito','auditor'),
+    'supervisor': ('lider','prefeito'),
+    'lider': ('prefeito',),
+}
+
+def registration_teams(r,db):
+    q=db.query(Team).filter_by(active=True,shift=r.shift)
+    if r.macro_area in OPERATIONAL_AREAS:
+        return q.filter_by(name=r.macro_area,macro_area=OPERATIONAL_AREAS[r.macro_area][0]).all()
+    return q.filter_by(macro_area=r.macro_area).all()
+
+def approval_teams(user,r,db):
+    allowed=APPROVAL_ROLES.get(user.role,())
+    if not allowed:return []
+    candidates=registration_teams(r,db)
+    if user.role=='admin':return candidates
+    # Only the requested lower-level profile, never an escalation.
+    if r.requested_role not in allowed or not user.team_id:return []
+    origin=db.get(Team,user.team_id)
+    if not origin or not origin.active or origin.macro_area!=user.macro_area:return []
+    if user.role=='lider':return [t for t in candidates if t.id==origin.id]
+    return [t for t in candidates if t.macro_area==origin.macro_area and t.shift==origin.shift]
+
+def require_approver(user):
+    if user.role not in APPROVAL_ROLES:raise HTTPException(403,'Sem permissão para aprovar cadastros.')
+
 @app.get('/api/registrations')
 def registrations(db:Session=Depends(get_db),user:User=Depends(current_user)):
-    require_admin(user)
-    return [registration_json(r) for r in db.query(Registration).order_by(Registration.id.desc()).all()]
+    require_approver(user)
+    result=[]
+    for r in db.query(Registration).order_by(Registration.id.desc()).all():
+        if user.role!='admin' and r.status!='pendente':continue
+        eligible=approval_teams(user,r,db)
+        if user.role!='admin' and not eligible:continue
+        result.append({**registration_json(r),'eligible_team_ids':[t.id for t in eligible],
+                       'allowed_roles':list(APPROVAL_ROLES[user.role]) if user.role=='admin' else [r.requested_role]})
+    return result
 
 class ApprovalBody(BaseModel):
     role: str
@@ -374,23 +408,20 @@ class ApprovalBody(BaseModel):
 
 @app.post('/api/registrations/{rid}/approve')
 def approve_registration(rid:int,body:ApprovalBody,db:Session=Depends(get_db),user:User=Depends(current_user)):
-    require_admin(user)
-    if body.role not in ('auditor','prefeito','lider','supervisor'):
-        raise HTTPException(422,'Selecione um perfil operacional.')
-    r=db.get(Registration,rid)
+    require_approver(user)
+    if body.role not in APPROVAL_ROLES[user.role]:
+        raise HTTPException(403,'Não é permitido aprovar esse perfil.')
+    r=db.query(Registration).filter_by(id=rid).with_for_update().first()
     if not r or r.status!='pendente':
         raise HTTPException(404,'Solicitação pendente não encontrada.')
-    area=r.macro_area
-    if area in OPERATIONAL_AREAS:
-        macro=OPERATIONAL_AREAS[area][0]
-        t=db.query(Team).filter_by(name=area,macro_area=macro,shift=r.shift,active=True).first()
-        if not t or (body.team_id and body.team_id!=t.id):
-            raise HTTPException(422,'Equipe incompatível com a área e o turno.')
-    else:
-        # Legacy macroarea-only requests require coordinator team selection.
-        t=db.get(Team,body.team_id) if body.team_id else None
-        if not t or not t.active or t.macro_area!=area or t.shift!=r.shift:
-            raise HTTPException(422,'Selecione a equipe correspondente ao cadastro anterior.')
+    if user.role!='admin' and body.role!=r.requested_role:
+        raise HTTPException(403,'A função solicitada não pode ser alterada por este perfil.')
+    eligible=approval_teams(user,r,db)
+    if not eligible:
+        raise HTTPException(403,'Solicitação fora da sua hierarquia, área ou turno.')
+    t=next((team for team in eligible if team.id==body.team_id),None) if body.team_id else (eligible[0] if len(eligible)==1 else None)
+    if not t:
+        raise HTTPException(422,'Selecione uma equipe autorizada para esta solicitação.')
     if db.query(User).filter_by(email=r.email).first():
         raise HTTPException(409,'Já existe usuário com este e-mail.')
     new_user=User(name=r.name,email=r.email,password_hash='google_oauth_only',
@@ -410,9 +441,11 @@ def approve_registration(rid:int,body:ApprovalBody,db:Session=Depends(get_db),us
 
 @app.post('/api/registrations/{rid}/reject')
 def reject_registration(rid:int,db:Session=Depends(get_db),user:User=Depends(current_user)):
-    require_admin(user)
-    r=db.get(Registration,rid)
+    require_approver(user)
+    r=db.query(Registration).filter_by(id=rid).with_for_update().first()
     if not r or r.status!='pendente':raise HTTPException(404,'Solicitação pendente não encontrada.')
+    if user.role!='admin' and not approval_teams(user,r,db):
+        raise HTTPException(403,'Solicitação fora da sua hierarquia, área ou turno.')
     r.status='recusado';db.commit()
     return {'ok':True}
 
@@ -588,8 +621,8 @@ def create_audit(body:AuditBody,db:Session=Depends(get_db),user:User=Depends(cur
         if answer.status=='Não OK':
             if not answer.plan:raise HTTPException(422,f'Pergunta {answer.number}: classifique o desvio.')
             if answer.plan.senso not in SENSOS:raise HTTPException(422,f'Pergunta {answer.number}: senso inválido')
-            if not answer.note.strip() and not answer.evidence:
-                raise HTTPException(422,f'Pergunta {answer.number}: descreva ou fotografe o desvio.')
+            if not answer.evidence:
+                raise HTTPException(422,f'Pergunta {answer.number}: foto obrigatória para Não OK.')
         if answer.plan and answer.plan.senso not in SENSOS:
             raise HTTPException(422,f'Pergunta {answer.number}: senso inválido')
     raw=sum(x.score for x in body.answers)
