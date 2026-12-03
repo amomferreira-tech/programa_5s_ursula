@@ -34,7 +34,7 @@ const Demo5S=(()=>{
      return {number,text,status:bad?'Não OK':'OK',score:bad?1:random()<(w===0?.48:w===1?.35:.16)?3:4,note:bad?'SIMULAÇÃO — desvio identificado no critério '+number: 'SIMULAÇÃO — condição verificada.',evidence:null};
     });
     const raw_score=answers.reduce((s,a)=>s+a.score,0),key_ok=answers[info.key-1].status==='OK';
-    const audit={id:audit_id,audit_date,program_week:isoWeek(audit_date),audit_type:w===2?'cruzada':'oficial',macro_area:t.macro_area,team_id:t.id,team:t.name,shift:t.shift,auditor:'Auditor Demo '+(1+(i+w)%6),raw_score,converted_score:raw_score*2.5,final_score:key_ok?raw_score*2.5:0,key_question:info.key,key_ok,zeroed:!key_ok,sync_status:'Demonstração',sync_error:null,answers};
+    const audit={id:audit_id,audit_date,program_week:isoWeek(audit_date),audit_type:w===0?'diagnostico':'cruzada',macro_area:t.macro_area,team_id:t.id,team:t.name,shift:t.shift,auditor:'Auditor Demo '+(1+(i+w)%6),raw_score,converted_score:raw_score*2.5,final_score:key_ok?raw_score*2.5:0,key_question:info.key,key_ok,zeroed:!key_ok,sync_status:'Demonstração',sync_error:null,answers};
     audits.push(audit);
     for(const ans of answers.filter(a=>a.status==='Não OK')){
      // Recent findings show pending/ongoing; older ones showcase actual completion and recurrence.

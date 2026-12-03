@@ -86,7 +86,10 @@ def test_cross_audit_key_question_and_action_flow(monkeypatch):
                     'plan':{'senso':'Padronização','critical':True,'deviation':'Volume encaminhado para grid incorreto',
                             'corrective':'Corrigir direcionamento conforme PDA','prevention':'Reforçar orientação',
                             'owner':'Lider Inbound','due_date':'2026-12-04','recurrent':False}}
-        doc={'team_id':inbound['id'],'audit_date':'2026-12-01','program_week':5,'audit_type':'oficial','answers':answers}
+        doc={'team_id':inbound['id'],'audit_date':'2026-12-01','program_week':5,'audit_type':'cruzada','answers':answers}
+        assert client.get('/api/meta').json()['audit_types']==['diagnostico','cruzada']
+        for old_type in ('preparatoria','oficial'):
+            assert client.post('/api/audits',json={**doc,'audit_type':old_type},headers=auditor).status_code==422
         own={**doc,'team_id':processing['id']}
         forbidden=client.post('/api/audits',json=own,headers=auditor)
         assert forbidden.status_code==403

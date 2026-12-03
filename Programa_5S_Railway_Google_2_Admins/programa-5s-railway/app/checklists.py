@@ -54,7 +54,7 @@ AREAS = {
 }
 
 SENSOS = ["Utilização", "Ordenação", "Limpeza", "Padronização", "Disciplina"]
-AUDIT_TYPES = ["diagnostico", "preparatoria", "oficial", "cruzada"]
+AUDIT_TYPES = ["diagnostico", "cruzada"]
 SCORING = [
     "Não atende",
     "Atende muito pouco",

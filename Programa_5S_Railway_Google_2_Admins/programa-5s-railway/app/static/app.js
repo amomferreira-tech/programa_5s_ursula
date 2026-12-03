@@ -118,7 +118,7 @@ return `<div class="page-title"><div><h1>Nova auditoria cruzada</h1><p>Avalie as
 ${!state.me.macro_area&&state.me.role!=='admin'?`<div class="warning" style="margin-bottom:16px">⚠ Seu usuário ainda não possui macroárea de origem. A coordenação precisa cadastrá-la antes de realizar auditorias.</div>`:''}
 <div class="card" style="margin-bottom:21px"><div class="section-head"><div><h2>01 · Identificação</h2><p>Defina qual equipe e período você está avaliando</p></div>${tag('Auditoria cruzada','info')}</div><div class="field-grid">
 <label class="field"><span>Equipe / turno *</span><select data-draft="team_id"><option value="">Selecione uma equipe</option>${available.map(t=>opt(t.id,`${t.macro_area} · ${t.name} · ${t.shift}`,Number(d.team_id)===t.id?t.id:null)).join('')}</select></label>
-<label class="field"><span>Tipo de auditoria *</span><select data-draft="audit_type">${Object.entries(typeNames).map(([k,v])=>opt(k,v,d.audit_type)).join('')}</select></label>
+<label class="field"><span>Tipo de auditoria *</span><select data-draft="audit_type">${state.meta.audit_types.map(k=>opt(k,typeNames[k],d.audit_type)).join('')}</select></label>
 <label class="field"><span>Data da auditoria · automática</span><input type="date" value="${esc(d.audit_date)}" readonly aria-label="Data atual da auditoria" /></label>
 <label class="field"><span>Semana atual · automática</span><input type="text" value="W${d.program_week}" readonly aria-label="Semana da auditoria" /></label></div>
 ${d.audit_type==='diagnostico'?'<div class="notice" style="margin-top:15px"><strong>Diagnóstico — Treinamento</strong><br>Use esta avaliação para calibrar os critérios. A nota não entra no ranking oficial.</div>':''}
@@ -149,7 +149,7 @@ for(const a of d.answers){if(a.status===null||a.score===null){document.getElemen
   }
 }
 const score=draftScore();if(!window.confirm(`Finalizar a auditoria de ${team.name} / ${team.shift}?\n\nPontuação: ${score.total}/40\nNota convertida: ${score.converted}/100\nNota final: ${score.final}/100${score.zeroed?' (cartão zerado pela pergunta-chave)':''}`))return;
-const payload={team_id:Number(d.team_id),audit_type:d.audit_type,
+const payload={team_id:Number(d.team_id),audit_type:state.meta.audit_types.includes(d.audit_type)?d.audit_type:'diagnostico',
   answers:d.answers.map(a=>({number:a.number,score:a.score,status:a.status,note:a.note,evidence:a.evidence,plan:a.status==='Não OK'?{senso:a.plan.senso,critical:a.plan.critical,deviation:a.plan.deviation}:null}))};
 try{const result=await api('/api/audits',{method:'POST',body:JSON.stringify(payload)});const auditId=result.audit.id;state.auditDraft=null;await load();await detailAudit(auditId);toast(result.sync?.configured?(result.sync.errors?.length?'Auditoria salva; sincronização pendente.':'Auditoria salva e sincronizada com a planilha.'): 'Auditoria salva no banco. Integração com planilha pendente.');}
 catch(e){toast(e.message,true)}}

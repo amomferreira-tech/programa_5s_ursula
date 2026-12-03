@@ -15,7 +15,7 @@ Aplicativo **mobile-first** para auditorias cruzadas da Shopee (RJ4), com cadast
 - Para cada resposta `Não OK`, plano de ação obrigatório com desvio, correção, responsável, prazo e classificação do senso. Foto ou observação são exigidas; conclusão de ação exige foto de comprovação.
 - Upload de fotos autenticado, compactação de imagens e armazenamento em volume persistente recomendado.
 - Resultados: histórico de auditorias, cartões zerados, ações pendentes, reincidências, ranking por mês e evolução.
-- Auditorias de diagnóstico/preparação **não entram** no ranking; entram auditorias `oficial` e `cruzada`.
+- Novas auditorias admitem somente `diagnostico` (treinamento, fora do ranking) e `cruzada` (válida no ranking). Registros históricos de tipo `oficial` mantêm sua validade; os de tipo `preparatoria` continuam fora do ranking.
 - Integração **opcional** com as abas `Controle de Auditorias`, `Planos de Ação` e `Ranking` do Google Sheets oficial.
 - Interface responsiva, instalável como atalho de aplicativo no celular (PWA de interface; **não** possui modo offline para registrar auditorias).
 
@@ -70,7 +70,7 @@ A escala 0–4 permanece conforme a conversa consolidada:
 
 `0 = não atende · 1 = atende muito pouco · 2 = atende parcialmente · 3 = atende com pequenos desvios · 4 = atende integralmente`.
 
-A auditoria pode ser `diagnostico`, `preparatoria`, `oficial` ou `cruzada`. O ranking considera apenas as duas últimas. A coordenação define a **semana 1–12** de cada auditoria; o sistema não presume a data de início do ciclo.
+Novas auditorias podem ser `diagnostico` ou `cruzada`. O ranking considera `cruzada` e preserva a validade de registros históricos `oficial`. Data e semana são calculadas automaticamente no horário de São Paulo.
 
 **Premiação:** o ranking mensal é ordenado pela maior média das notas oficiais; a coluna “Elegível mensal” segue o critério mínimo de 80 para **maior evolução**, não deve ser interpretada como exigência mínima da campeã mensal. A elegibilidade trimestral exige trimestre calendário encerrado, 3 meses com auditorias oficiais e média de médias ≥90, sem crítico pendente. Critérios de desempate, tratamento de auditorias invalidadas e regras finais de reconhecimento ainda devem ser homologados.
 
