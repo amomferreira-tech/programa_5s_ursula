@@ -1,4 +1,4 @@
-"""Programa 5S: auditorias cruzadas mobile-first + planos de ação + ranking.
+"""Programa de 5S: auditorias cruzadas mobile-first + planos de ação + ranking.
 Run locally: uvicorn app.main:app --reload
 """
 from __future__ import annotations
@@ -35,7 +35,7 @@ SESSION_SECRET = os.getenv("SESSION_SECRET", "")
 if not SESSION_SECRET or len(SESSION_SECRET) < 32:
     raise RuntimeError("Configure SESSION_SECRET (mínimo 32 caracteres) no Railway / .env")
 
-app = FastAPI(title="Programa de Excelência Operacional | 5S", docs_url=None, redoc_url=None)
+app = FastAPI(title="Programa de 5S", docs_url=None, redoc_url=None)
 BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = Path(os.getenv('UPLOAD_DIR','/data/uploads')).resolve()
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -329,7 +329,7 @@ def health(db:Session=Depends(get_db)):
 @app.get('/api/me')
 def me(request:Request,user:User=Depends(current_user)):
     return {'user':serialize_user(user),'csrf':request.session.get('csrf'),'sheets_configured':is_configured(),
-            'program_name':'Programa de Excelência Operacional · 5S','google_login':google_login_configured()}
+            'program_name':'Programa de 5S · 5S','google_login':google_login_configured()}
 
 @app.post('/api/logout')
 def logout(request:Request,user:User=Depends(current_user)):
