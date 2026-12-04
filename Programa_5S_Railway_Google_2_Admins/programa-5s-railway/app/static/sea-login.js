@@ -1,13 +1,14 @@
 /* SeaTalk workspace SSO. Never send identity or tokens in URLs. */
 const Sea5S=(()=>{
- const native=/(?:^|\s)SeaTalk(?:\.rc)?\//i.test(navigator.userAgent)&&new URLSearchParams(location.search).get('browser')!=='1';
+ const seaEntry=/^\/sea(?:\/v2)?\/?$/.test(location.pathname);
+ const native=(seaEntry||/(?:^|\s)SeaTalk(?:\.rc)?\//i.test(navigator.userAgent))&&new URLSearchParams(location.search).get('browser')!=='1';
  let sdkPromise,attempted=false,busy=false,signedOut=false;
  const deadline=(p,ms)=>new Promise((resolve,reject)=>{const t=setTimeout(()=>reject(Error('O SeaTalk demorou para responder. Tente novamente.')),ms);Promise.resolve(p).then(v=>{clearTimeout(t);resolve(v)},e=>{clearTimeout(t);reject(e)})});
  function sdk(){
-  if(window.st?.getSSOToken&&window.st?.clientInfo?.app==='SeaTalk')return Promise.resolve(window.st);
+  if(typeof window.st?.getSSOToken==='function'&&(seaEntry||window.st?.clientInfo?.app==='SeaTalk'))return Promise.resolve(window.st);
   return sdkPromise||(sdkPromise=new Promise((resolve,reject)=>{
    const script=document.createElement('script');script.src='/static/vendor/seatalk-js-sdk-1.5.0.min.js';
-   script.onload=()=>{if(window.st?.clientInfo?.app==='SeaTalk'&&window.st.getSSOToken)resolve(window.st);else{sdkPromise=undefined;reject(Error('Abra o aplicativo dentro do SeaTalk.'))}};
+   script.onload=()=>{if(typeof window.st?.getSSOToken==='function'&&(seaEntry||window.st?.clientInfo?.app==='SeaTalk'))resolve(window.st);else{sdkPromise=undefined;reject(Error('Abra o aplicativo dentro do SeaTalk.'))}};
    script.onerror=()=>{sdkPromise=undefined;script.remove();reject(Error('Não foi possível carregar o SeaTalk.'))};
    document.head.appendChild(script)
   }));
@@ -24,8 +25,8 @@ const Sea5S=(()=>{
    if(typeof token!=='string'||!token)throw Error('O SeaTalk não forneceu uma autorização válida.');
    const result=await request('/auth/seatalk/native',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({state:challenge.state,token})});
    if(result.redirect!=='/'&&result.redirect!=='/?cadastro=1')throw Error('Retorno inválido.');
-   location.assign(result.redirect);
-  }catch(e){status(e.name==='AbortError'?'A entrada demorou para responder. Tente novamente.':e.message||'Não foi possível entrar. Tente novamente.')}
+   location.replace(seaEntry?'/sea/v2'+(result.redirect.includes('?')?'?cadastro=1':''):result.redirect);
+  }catch(e){status(e?.name==='AbortError'?'A entrada demorou para responder. Tente novamente.':e?.message||'O SeaTalk não concluiu a autorização. Confira as permissões do aplicativo ou use Abrir no navegador.')}
   finally{busy=false;if(b)b.disabled=false}
  }
  async function openBrowser(){
@@ -39,6 +40,7 @@ const Sea5S=(()=>{
   const b=document.getElementById('sea-login-block');if(b)b.hidden=!providers.sea;
   const note=document.getElementById('google-login-note');if(note&&!providers.sea)note.textContent='A entrada direta pelo SeaTalk ainda precisa ser configurada. Use Abrir no navegador.';
   if(providers.sea&&!attempted&&!signedOut)login();
+  else if(!providers.sea)status('Login SeaTalk indisponível na configuração do servidor. Use Abrir no navegador.');
  }
  document.addEventListener('click',e=>{
   if(e.target.closest('[data-sea-login]')){e.preventDefault();login();return}

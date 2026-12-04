@@ -188,7 +188,7 @@ def google_redirect_uri():
 
 @app.get('/api/auth/providers')
 def auth_providers():
-    return {'google': google_login_configured(), 'password': False, 'sea': seatalk_login.configured()}
+    return JSONResponse({'google': google_login_configured(), 'password': False, 'sea': seatalk_login.configured()},headers={'Cache-Control':'no-store'})
 
 
 @app.get('/auth/google/start')
@@ -316,7 +316,10 @@ def seatalk_native_login(body:SeaLoginBody,request:Request,db:Session=Depends(ge
     return JSONResponse({'redirect':redirect},headers={'Cache-Control':'no-store'})
 
 @app.get('/')
-def index(): return FileResponse(BASE_DIR/'static'/'index.html',headers={'Cache-Control':'no-store, max-age=0'})
+@app.get('/sea')
+@app.get('/sea/v2')
+def index():
+    return FileResponse(BASE_DIR/'static'/'index.html',headers={'Cache-Control':'no-store, no-cache, must-revalidate, max-age=0','Pragma':'no-cache','Expires':'0'})
 
 @app.get('/manifest.webmanifest')
 def manifest(): return FileResponse(BASE_DIR/'static'/'manifest.webmanifest',media_type='application/manifest+json')
