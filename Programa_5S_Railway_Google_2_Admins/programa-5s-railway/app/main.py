@@ -6,6 +6,7 @@ import io
 import os
 import re
 import secrets
+import time
 import uuid
 from datetime import date, datetime
 from pathlib import Path
@@ -27,6 +28,7 @@ from PIL import Image, UnidentifiedImageError
 from .checklists import AREAS, AUDIT_TYPES, SENSOS, SCORING
 from .models import Base, SessionLocal, User, Team, Audit, Answer, Action, Registration, ProgramPortrait, engine, utcnow, NO_PLAN_DUE, plan_due, action_display_status
 from .ranking import rankings, month_range
+from . import seatalk_login
 from .sheets import is_configured, sync_records, sync_ranking
 
 SESSION_SECRET = os.getenv("SESSION_SECRET", "")
@@ -186,7 +188,7 @@ def google_redirect_uri():
 
 @app.get('/api/auth/providers')
 def auth_providers():
-    return {'google': google_login_configured(), 'password': False, 'sea': False}
+    return {'google': google_login_configured(), 'password': False, 'sea': seatalk_login.configured()}
 
 
 @app.get('/auth/google/start')
@@ -196,6 +198,7 @@ def google_login_start(request: Request):
     state = secrets.token_urlsafe(32)
     request.session.clear()
     request.session['oauth_state'] = state
+    request.session['oauth_started'] = time.time()
     params = {
         'client_id': os.environ['GOOGLE_CLIENT_ID'],
         'redirect_uri': google_redirect_uri(),
@@ -228,9 +231,10 @@ def fetch_google_claims(code: str) -> dict:
 @app.get('/auth/google/callback')
 def google_login_callback(request: Request, db: Session = Depends(get_db)):
     expected = request.session.pop('oauth_state', None)
+    started = request.session.pop('oauth_started', 0)
     received = request.query_params.get('state')
-    if not expected or not received or not secrets.compare_digest(expected, received):
-        raise HTTPException(400, 'Validação de segurança Google inválida. Reinicie o login.')
+    if not expected or not received or not secrets.compare_digest(expected, received) or not 0 <= time.time()-started <= 600:
+        return RedirectResponse('/?browser=1&auth_error=' + quote('Sessão de login expirada. Clique em Entrar com Google neste navegador para tentar novamente.'), status_code=303)
     if request.query_params.get('error'):
         return RedirectResponse('/?auth_error=' + quote('Autenticação Google cancelada.'), status_code=302)
     code = request.query_params.get('code')
@@ -242,22 +246,26 @@ def google_login_callback(request: Request, db: Session = Depends(get_db)):
         raise HTTPException(401, 'Não foi possível confirmar a identidade Google.') from exc
     if not claims.get('email_verified'):
         raise HTTPException(403, 'É necessário utilizar um e-mail verificado.')
+    return RedirectResponse(complete_verified_login(request, db, claims), status_code=302)
+
+def complete_verified_login(request:Request, db:Session, claims:dict):
+    # Call only after provider-side identity verification.
     email = str(claims.get('email', '')).strip().lower()
     if not is_allowed_google_email(email):
-        raise HTTPException(403, 'Use uma conta Google @shopee.com ou @shopeemobile-external.com autorizada.')
+        raise HTTPException(403, 'Use uma conta @shopee.com ou @shopeemobile-external.com autorizada.')
     # Apenas os e-mails declarados em GOOGLE_ADMIN_EMAILS entram como
     # coordenação sem cadastro prévio. Demais pessoas precisam ser cadastradas.
     admin_emails = google_admin_emails()
     user = db.query(User).filter_by(email=email, active=True).first()
     if user is None:
+        if db.query(User).filter_by(email=email).first():
+            raise HTTPException(403, 'Conta desativada. Solicite acesso à coordenação do 5S.')
         if email not in admin_emails:
-            if db.query(User).filter_by(email=email).first():
-                raise HTTPException(403, 'Conta desativada. Solicite acesso à coordenação do 5S.')
             request.session.clear()
             request.session['registration_email'] = email
             request.session['registration_name'] = clean_string(claims.get('name'), 140)
             request.session['csrf'] = secrets.token_urlsafe(32)
-            return RedirectResponse('/?cadastro=1', status_code=302)
+            return '/?cadastro=1'
         user = User(name=clean_string(claims.get('name') or 'Coordenação 5S', 140),
                     email=email, password_hash='google_oauth_only', role='admin', macro_area=None)
         db.add(user)
@@ -276,8 +284,36 @@ def google_login_callback(request: Request, db: Session = Depends(get_db)):
     request.session.clear()
     request.session['uid'] = user.id
     request.session['csrf'] = secrets.token_urlsafe(32)
-    return RedirectResponse('/', status_code=302)
+    return '/'
 
+@app.get('/auth/seatalk/native/challenge')
+def seatalk_native_challenge(request:Request):
+    if not seatalk_login.configured():
+        raise HTTPException(503,'Login SeaTalk ainda não configurado.')
+    challenge=secrets.token_urlsafe(32)
+    request.session['sea_state']=challenge
+    request.session['sea_started']=time.time()
+    return JSONResponse({'state':challenge},headers={'Cache-Control':'no-store'})
+
+class SeaLoginBody(BaseModel):
+    state:str=Field(min_length=1,max_length=128)
+    token:str=Field(min_length=1,max_length=8192)
+
+@app.post('/auth/seatalk/native')
+def seatalk_native_login(body:SeaLoginBody,request:Request,db:Session=Depends(get_db)):
+    origin=os.getenv('APP_PUBLIC_URL','').rstrip('/')
+    if not origin or request.headers.get('Origin')!=origin or not request.headers.get('Content-Type','').lower().startswith('application/json'):
+        raise HTTPException(403,'Origem da autenticação inválida.')
+    expected=request.session.pop('sea_state',None)
+    started=request.session.pop('sea_started',0)
+    if not seatalk_login.configured() or not expected or not secrets.compare_digest(expected,body.state) or not 0<=time.time()-started<=300:
+        raise HTTPException(400,'Tentativa expirada. Tente entrar novamente.')
+    try:
+        claims=seatalk_login.employee_from_sso(body.token)
+    except (ValueError,KeyError,TypeError,RuntimeError,httpx.HTTPError):
+        raise HTTPException(503,'Não foi possível validar a conta SeaTalk. Tente novamente ou consulte a coordenação.') from None
+    redirect=complete_verified_login(request,db,claims)
+    return JSONResponse({'redirect':redirect},headers={'Cache-Control':'no-store'})
 
 @app.get('/')
 def index(): return FileResponse(BASE_DIR/'static'/'index.html')
