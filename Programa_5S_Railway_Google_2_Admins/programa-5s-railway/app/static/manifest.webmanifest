@@ -10,7 +10,7 @@
   "theme_color": "#f65b23",
   "icons": [
     {
-      "src": "/static/assets/logo-5s-icon.svg",
+      "src": "/static/assets/logo-5s-icon.svg?v=2",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"

@@ -131,3 +131,31 @@ img.logo-mark,.login-showcase img.logo-mark{object-fit:contain;background:#fff;p
 .podium-caption{font-size:10px;font-weight:750;letter-spacing:.15em}
 .podium-empty .podium-step{opacity:.55}
 @media(max-width:570px){.rank-podium{gap:6px;margin-top:14px}.podium-info{padding:8px 4px 10px;min-height:132px}.rank-podium .podium-item strong{font-size:12px}.podium-team{font-size:10px}.rank-podium .medal{font-size:23px}.rank-podium .podium-item .num{font-size:22px}.podium-place-1 .podium-step{height:115px}.podium-place-2 .podium-step{height:86px}.podium-place-3 .podium-step{height:58px}.podium-caption{font-size:8px}}
+
+/* Transparent, theme-aware brand lockups and native loading animation. */
+.brand-logo-approved,.login-form-brand,.login-program-logo,.about-logo{background:transparent;border:0;border-radius:0;padding:0;box-shadow:none;object-fit:contain;max-width:100%;height:auto}
+.brand{justify-content:flex-start;align-items:center;padding:10px 5px 20px}
+.brand-logo-approved{width:100%;max-width:230px;display:block}
+.login-form-brand{width:min(100%,340px);margin:0 0 26px}
+.login-program-logo{width:min(100%,480px);margin-top:24px}
+.about-logo{width:min(100%,480px)}
+html[data-theme=dark] :is(.brand-logo-approved,.login-form-brand,.login-program-logo,.about-logo),html[data-theme=cop] :is(.brand-logo-approved,.login-form-brand,.login-program-logo,.about-logo){content:url('/static/assets/logo-programa-de-5s-dark.svg?v=2')}
+img.logo-mark,.login-showcase img.logo-mark{background:transparent!important;border:0;border-radius:0;padding:0;box-shadow:none}
+.login-showcase{background:radial-gradient(ellipse at 10% 0%,var(--accent-soft),transparent 52%),var(--surface-soft);isolation:isolate}
+.login-form-wrap{min-width:0}
+.loading-screen{min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center;color:var(--text);background:radial-gradient(ellipse at 50% 42%,var(--accent-soft),transparent 48%),var(--bg)}
+.boot-orbit{width:148px;height:148px;position:relative;display:grid;place-items:center;margin:0 auto 12px}
+.boot-emblem{width:84px;height:84px;object-fit:contain;z-index:1;animation:boot-breathe 2.1s ease-in-out infinite}
+.boot-ring{position:absolute;inset:4px;border:2px solid var(--line);border-top-color:var(--accent);border-right-color:var(--accent);border-radius:50%;animation:boot-spin 1.65s linear infinite}
+.boot-ring-secondary{inset:15px;border:1px dashed var(--line);border-bottom-color:var(--accent);border-left-color:var(--accent);animation:boot-spin 3.5s linear infinite reverse}
+.loading-screen h1{font-size:clamp(24px,5vw,36px);font-weight:800;letter-spacing:-.035em;line-height:1.2;margin:0}
+.loading-screen h1 span{color:var(--accent)}
+.loading-screen p{font-size:14px;color:var(--muted);margin:0 0 10px}
+.boot-progress{width:min(250px,75vw);height:4px;overflow:hidden;border-radius:8px;background:var(--line)}
+.boot-progress span{display:block;height:100%;width:40%;background:linear-gradient(90deg,#ffad62,var(--accent));border-radius:8px;animation:boot-sweep 1.6s ease-in-out infinite}
+.boot-senses{display:flex;justify-content:center;flex-wrap:wrap;gap:5px 11px;font-size:10px;color:var(--muted);margin-top:14px}
+.boot-senses span{animation:boot-sense 3s ease-in-out infinite}
+.boot-senses span:nth-child(2){animation-delay:.35s}.boot-senses span:nth-child(3){animation-delay:.7s}.boot-senses span:nth-child(4){animation-delay:1.05s}.boot-senses span:nth-child(5){animation-delay:1.4s}
+@keyframes boot-spin{to{transform:rotate(360deg)}}@keyframes boot-breathe{50%{transform:scale(1.065)}}@keyframes boot-sweep{0%{transform:translateX(-110%)}100%{transform:translateX(350%)}}@keyframes boot-sense{0%,100%{opacity:.65}40%{opacity:1;color:var(--accent)}}
+@media(prefers-reduced-motion:reduce){.boot-ring,.boot-emblem,.boot-progress span,.boot-senses span{animation:none}}
+@media(max-width:570px){.boot-orbit{width:130px;height:130px}.login-form-brand{width:min(100%,300px)}}
