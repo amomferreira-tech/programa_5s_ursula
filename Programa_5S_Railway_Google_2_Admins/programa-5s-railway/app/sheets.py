@@ -9,7 +9,7 @@ from urllib.parse import quote
 import httpx
 from sqlalchemy.orm import Session
 from .models import Audit, Action, RankingSync, Team, utcnow, plan_due, action_display_status
-from .ranking import rankings
+from .ranking import rankings, is_week
 
 SPREADSHEET_ID = os.getenv('GOOGLE_SPREADSHEET_ID', '1MNQjqSDrCFxvznAVWt2whnlDIUEfUO63oRM1LGpRnwQ')
 SCOPES = ['https://www.googleapis.com/auth/spreadsheets']
@@ -127,10 +127,12 @@ def sync_records(db:Session, audits=None, actions=None):
 def sync_ranking(db:Session,period):
     if not is_configured(): return {'configured':False,'message':'Conta de serviço não configurada.'}
     token=credentials();tab='Ranking';count=0
+    # RankingSync.period is VARCHAR(7); compact weekly key preserves old monthly records.
+    storage_period=period.replace('-W','W') if is_week(period) else period
     for row in rankings(db,period):
-        sync = db.query(RankingSync).filter_by(period=period,team_id=row['team_id']).first()
+        sync = db.query(RankingSync).filter_by(period=storage_period,team_id=row['team_id']).first()
         if not sync:
-            sync=RankingSync(period=period,team_id=row['team_id']);db.add(sync);db.flush()
+            sync=RankingSync(period=storage_period,team_id=row['team_id']);db.add(sync);db.flush()
         target=sync.sheet_row
         if target is None:
             # Search composite identity without rewriting unrelated periods.
@@ -144,8 +146,8 @@ def sync_ranking(db:Session,period):
                 row['evolution'] if row['evolution'] is not None else '',row['zeroed'],
                 row['on_time'] if row['on_time'] is not None else '',
                 'Sim' if row['critical_pending'] else 'Não',
-                'Sim' if row['eligible_monthly'] else 'Não',
-                'Sim' if row['eligible_quarterly'] else 'Não',row['position']]
+                '' if row['eligible_monthly'] is None else 'Sim' if row['eligible_monthly'] else 'Não',
+                '' if row['eligible_quarterly'] is None else 'Sim' if row['eligible_quarterly'] else 'Não',row['position']]
         write_row(tab,target,values,token)
         sync.sheet_row=target;sync.synced_at=utcnow();db.commit();count+=1
     return {'configured':True,'rankings_ok':count}

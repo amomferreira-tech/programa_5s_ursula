@@ -159,3 +159,11 @@ img.logo-mark,.login-showcase img.logo-mark{background:transparent!important;bor
 @keyframes boot-spin{to{transform:rotate(360deg)}}@keyframes boot-breathe{50%{transform:scale(1.065)}}@keyframes boot-sweep{0%{transform:translateX(-110%)}100%{transform:translateX(350%)}}@keyframes boot-sense{0%,100%{opacity:.65}40%{opacity:1;color:var(--accent)}}
 @media(prefers-reduced-motion:reduce){.boot-ring,.boot-emblem,.boot-progress span,.boot-senses span{animation:none}}
 @media(max-width:570px){.boot-orbit{width:130px;height:130px}.login-form-brand{width:min(100%,300px)}}
+
+/* Closed-period rankings and always-visible browser shortcut. */
+.rank-controls{margin-bottom:16px}.rank-tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}.rank-tabs .btn{flex:1 1 145px;justify-content:center}
+.rank-filters{display:flex;gap:14px;flex-wrap:wrap;align-items:end}.rank-filters .field{flex:1 1 200px;min-width:0;margin:0}.rank-note{margin-bottom:18px}
+.rank-compare td,.rank-compare th{white-space:nowrap;text-align:right}.rank-compare td:first-child,.rank-compare th:first-child{text-align:left;position:sticky;left:0;background:var(--surface);z-index:1}
+.rank-compare .rank-selected{background:var(--accent-soft);color:var(--text)}.rank-up{color:var(--good-text);font-weight:700}.rank-down{color:var(--bad-text);font-weight:700}.browser-header{white-space:nowrap;flex-shrink:0}
+@media(max-width:850px){.topbar-right .topbar-date{display:none}.browser-header{font-size:10px;padding:7px;min-height:34px}.rank-tabs .btn{flex:1 1 42%}}
+@media(max-width:450px){.topbar-right .online-pill{display:none}.rank-filters .field{flex-basis:100%}}

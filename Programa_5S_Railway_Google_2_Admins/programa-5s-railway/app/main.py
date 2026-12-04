@@ -27,7 +27,7 @@ from PIL import Image, UnidentifiedImageError
 
 from .checklists import AREAS, AUDIT_TYPES, SENSOS, SCORING
 from .models import Base, SessionLocal, User, Team, Audit, Answer, Action, Registration, ProgramPortrait, engine, utcnow, NO_PLAN_DUE, plan_due, action_display_status
-from .ranking import rankings, month_range
+from .ranking import rankings, month_range, period_range, previous_rank_period
 from . import seatalk_login
 from .sheets import is_configured, sync_records, sync_ranking
 
@@ -797,9 +797,20 @@ def update_action(aid:int,body:ActionUpdate,db:Session=Depends(get_db),user:User
 @app.get('/api/ranking')
 def get_ranking(period:Optional[str]=None,db:Session=Depends(get_db),user:User=Depends(current_user)):
     period=period or local_today().strftime('%Y-%m')
-    try: month_range(period)
-    except (ValueError,TypeError):raise HTTPException(422,'Período deve ser AAAA-MM.')
+    try: period_range(period)
+    except (ValueError,TypeError,OverflowError):raise HTTPException(422,'Período deve ser AAAA-MM ou AAAA-Www.')
     return rankings(db,period)
+
+@app.get('/api/ranking/compare')
+def compare_ranking(period:str,count:int=5,db:Session=Depends(get_db),user:User=Depends(current_user)):
+    if not 2<=count<=12:raise HTTPException(422,'Selecione entre 2 e 12 períodos.')
+    try:
+        if period_range(period)[1]>local_today():raise ValueError('Período ainda aberto')
+        periods=[period]
+        for _ in range(count-1):periods.append(previous_rank_period(periods[-1]))
+        periods.reverse()
+        return {'periods':periods,'results':{p:rankings(db,p) for p in periods}}
+    except (ValueError,TypeError,OverflowError):raise HTTPException(422,'Selecione um período encerrado válido.')
 
 @app.get('/api/dashboard')
 def dashboard(db:Session=Depends(get_db),user:User=Depends(current_user)):
@@ -821,7 +832,8 @@ def retry_sync(db:Session=Depends(get_db),user:User=Depends(current_user)):
 @app.post('/api/sync-ranking')
 def retry_ranking(period:str,db:Session=Depends(get_db),user:User=Depends(current_user)):
     require_admin(user)
-    try:month_range(period)
-    except ValueError:raise HTTPException(422,'Período inválido')
+    try:
+        if period_range(period)[1]>local_today():raise ValueError('Período ainda aberto')
+    except (ValueError,TypeError,OverflowError):raise HTTPException(422,'Selecione um período encerrado válido.')
     try:return sync_ranking(db,period)
     except Exception as exc:raise HTTPException(502,f'Sincronização falhou: {str(exc)[:250]}')
